@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-28-00-40";
+const APP_VERSION = "2026-12-28-00-55";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -623,7 +623,7 @@ function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Crénea
       ) : (
         <Pill>Horaires non renseignés</Pill>
       )}
-      {role === "employee" && (
+      {(role === "employee" || role === "admin") && (
         <button
           onClick={() => { onUpdateShift(r.id, { shiftStart: start, shiftEnd: end, pauseMinutes: pause }); setSaved(true); }}
           className="w-full rounded-xl py-3 font-semibold text-white"
@@ -974,6 +974,7 @@ function HeuresTab({ reservations, quota, role, onSetQuota, currentPseudo = "" }
   const shifts = useMemo(
     () => reservations
       .filter((r) => r.checkout.startsWith(monthKey))
+      .filter((r) => r.shiftStart && r.shiftEnd)
       .filter((r) => role === "admin" || (r.shiftBy && r.shiftBy === currentPseudo)),
     [reservations, monthKey, role, currentPseudo]
   );
@@ -1042,7 +1043,7 @@ function HeuresTab({ reservations, quota, role, onSetQuota, currentPseudo = "" }
 
       <p className="text-xs font-semibold mb-2" style={{ color: COLORS.inkSoft }}>Détail des créneaux</p>
       <div className="space-y-2">
-        {shifts.length === 0 && <p className="text-sm" style={{ color: COLORS.inkSoft }}>Aucun créneau ce mois-ci.</p>}
+        {shifts.length === 0 && <p className="text-sm" style={{ color: COLORS.inkSoft }}>Aucune heure renseignée ce mois-ci.</p>}
         {shifts.map((r) => (
           <div key={r.id} className="flex items-center justify-between rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
             <div>
@@ -1739,9 +1740,12 @@ function App() {
     setOpenReservation(null);
   };
   const applyShiftUpdate = (id, patch) => {
+    const current = reservations.find((x) => x.id === id);
     const author = identity && identity.type === "employee"
       ? { shiftBy: identity.pseudo, shiftAt: new Date().toISOString() }
-      : {};
+      : (current && current.shiftBy
+          ? {}
+          : { shiftBy: "Propriétaire", shiftAt: new Date().toISOString() });
     persistReservations(reservations.map((x) => (x.id === id ? { ...x, ...patch, ...author } : x)));
   };
   const updateShiftAndClose = (id, patch) => {
