@@ -1729,7 +1729,7 @@ function App() {
         </div>
       )}
 
-      <main className="flex-1 overflow-y-auto pb-4">
+      <main className="flex-1 overflow-y-auto" style={{ paddingBottom: "calc(5.5rem + env(safe-area-inset-bottom))" }}>
         {tab === "planning" && (
           <PlanningTab
             reservations={reservations}
@@ -1764,7 +1764,10 @@ function App() {
         )}
       </main>
 
-      <nav className="flex border-t bg-white" style={{ borderColor: COLORS.line }}>
+      <nav
+        className="fixed bottom-0 inset-x-0 flex border-t bg-white z-40"
+        style={{ borderColor: COLORS.line, paddingBottom: "env(safe-area-inset-bottom)" }}
+      >
         {tabs.map((t) => {
           const Icon = t.icon;
           const active = tab === t.id;
