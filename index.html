@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-27-22-08";
+const APP_VERSION = "2026-12-27-23-40";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -942,7 +942,10 @@ function PrestationsTab({ reservations, onOpen }) {
               {e.type === "arr" ? "Arrivée" : "Départ"} · {fmtDateShort(e.date)}
             </p>
             <p className="text-xs" style={{ color: COLORS.inkSoft }}>
-              {e.r.guests} pers · {e.r.bedsSingle} lits simples · {e.r.bedsDouble} lits doubles · {e.r.towels} serviettes
+              {e.r.guests} pers ·{" "}
+              <span style={(e.r.bedsSingle || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.bedsSingle || 0} lits simples</span> ·{" "}
+              <span style={(e.r.bedsDouble || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.bedsDouble || 0} lits doubles</span> ·{" "}
+              <span style={(e.r.towels || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.towels || 0} serviettes</span>
             </p>
           </div>
           <Pill tone={e.type === "arr" ? "arrival" : "departure"}>{fmtDateLong(e.date).split(" ")[0]}</Pill>
@@ -1117,7 +1120,7 @@ function IndisponibiliteTab({ items, onAdd, onDelete, currentPseudo }) {
 /* ============================================================
    DIVERS TAB (liste de courses)
    ============================================================ */
-function DiversTab({ items, onAdd, onToggle, onDelete }) {
+function DiversTab({ items, onAdd, onToggle, onDelete, placeholder = "Ajouter un article…", emptyText = "Liste vide. Ajoute ce qu'il manque !", doneLabel = "Achetés" }) {
   const [text, setText] = useState("");
   const submit = () => {
     if (!text.trim()) return;
@@ -1134,7 +1137,7 @@ function DiversTab({ items, onAdd, onToggle, onDelete }) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && submit()}
-          placeholder="Ajouter un article…"
+          placeholder={placeholder}
           className="flex-1 rounded-xl border px-3 py-2.5 text-[15px] bg-white"
           style={{ borderColor: COLORS.line }}
         />
@@ -1143,7 +1146,7 @@ function DiversTab({ items, onAdd, onToggle, onDelete }) {
         </button>
       </div>
 
-      {items.length === 0 && <p className="text-sm text-center pt-6" style={{ color: COLORS.inkSoft }}>Liste vide. Ajoute ce qu'il manque !</p>}
+      {items.length === 0 && <p className="text-sm text-center pt-6" style={{ color: COLORS.inkSoft }}>{emptyText}</p>}
 
       <div className="space-y-1.5">
         {todo.map((it) => (
@@ -1155,7 +1158,7 @@ function DiversTab({ items, onAdd, onToggle, onDelete }) {
         ))}
         {done.length > 0 && (
           <>
-            <p className="text-xs font-semibold pt-3 pb-1" style={{ color: COLORS.inkSoft }}>Achetés</p>
+            <p className="text-xs font-semibold pt-3 pb-1" style={{ color: COLORS.inkSoft }}>{doneLabel}</p>
             {done.map((it) => (
               <div key={it.id} className="flex items-center gap-3 rounded-xl p-3 opacity-60" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
                 <button onClick={() => onToggle(it.id)} className="w-5 h-5 rounded-md flex items-center justify-center shrink-0" style={{ background: COLORS.amber }}>
@@ -1560,6 +1563,7 @@ function App() {
   const [reservations, setReservations] = useState([]);
   const [unavail, setUnavail] = useState([]);
   const [shopping, setShopping] = useState([]);
+  const [todos, setTodos] = useState([]);
   const [observations, setObservations] = useState([]);
   const [quota, setQuota] = useState(20);
   const [icsUrl, setIcsUrl] = useState("");
@@ -1601,13 +1605,14 @@ function App() {
 
   useEffect(() => {
     (async () => {
-      const [res, un, shop, settings, emps, obs] = await Promise.all([
+      const [res, un, shop, settings, emps, obs, todoList] = await Promise.all([
         loadShared("reservations", []),
         loadShared("unavailabilities", []),
         loadShared("shopping-list", []),
         loadShared("settings", { quota: 20, pin: null, icsUrl: "" }),
         loadShared("employees", []),
         loadShared("observations", []),
+        loadShared("todo-list", []),
       ]);
       setReservations(res);
       setUnavail(un);
@@ -1617,6 +1622,7 @@ function App() {
       setIcsUrl(settings.icsUrl ?? "");
       setEmployees(emps);
       setObservations(obs);
+      setTodos(todoList);
       setReady(true);
     })();
   }, []);
@@ -1632,6 +1638,10 @@ function App() {
   const persistShopping = useCallback((next) => {
     setShopping(next);
     saveShared("shopping-list", next);
+  }, []);
+  const persistTodos = useCallback((next) => {
+    setTodos(next);
+    saveShared("todo-list", next);
   }, []);
   const persistQuota = useCallback((q) => {
     setQuota(q);
@@ -1706,6 +1716,7 @@ function App() {
     { id: "heures", label: "Heures", icon: Clock },
     { id: "indispo", label: "Indispo", icon: CalendarOff },
     { id: "divers", label: "Divers", icon: ShoppingCart },
+    { id: "afaire", label: "À faire", icon: CheckCircle2 },
   ];
 
   if (!ready) {
@@ -1818,6 +1829,18 @@ function App() {
             onDelete={(id) => persistUnavail(unavail.filter((x) => x.id !== id))}
           />
         )}
+        {tab === "afaire" && (
+          <DiversTab
+            items={todos}
+            onAdd={(it) => persistTodos([...todos, it])}
+            onToggle={(id) => persistTodos(todos.map((x) => (x.id === id ? { ...x, done: !x.done } : x)))}
+            onDelete={(id) => persistTodos(todos.filter((x) => x.id !== id))}
+            placeholder="Ajouter une tâche…"
+            emptyText="Rien à faire pour l'instant."
+            doneLabel="Faites"
+          />
+        )}
+
         {tab === "divers" && (
           <DiversTab
             items={shopping}
