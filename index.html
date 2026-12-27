@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-28-01-10";
+const APP_VERSION = "2026-12-28-01-25";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -965,7 +965,7 @@ function PrestationsTab({ reservations, onOpen }) {
 /* ============================================================
    HEURES TAB
    ============================================================ */
-function HeuresTab({ reservations, quota, role, onSetQuota, currentPseudo = "" }) {
+function HeuresTab({ reservations, quota, role, onSetQuota, onDeleteShift, currentPseudo = "" }) {
   const [cursor, setCursor] = useState(() => {
     const d = new Date();
     return { y: d.getFullYear(), m: d.getMonth() };
@@ -980,7 +980,7 @@ function HeuresTab({ reservations, quota, role, onSetQuota, currentPseudo = "" }
         getShifts(r).forEach((sh, i) => {
           if (!sh.start || !sh.end) return;
           if (role !== "admin" && sh.by !== currentPseudo) return;
-          out.push({ key: `${r.id}-${i}`, checkout: r.checkout, ...sh });
+          out.push({ key: `${r.id}-${i}`, rid: r.id, checkout: r.checkout, ...sh });
         });
       });
     return out.sort((x, y) => x.checkout.localeCompare(y.checkout));
@@ -1061,7 +1061,17 @@ function HeuresTab({ reservations, quota, role, onSetQuota, currentPseudo = "" }
                 </p>
               )}
             </div>
-            <Pill tone="amber">{shiftHours(sh.start, sh.end, sh.pause).toFixed(1)}h</Pill>
+            <div className="flex items-center gap-2">
+              <Pill tone="amber">{shiftHours(sh.start, sh.end, sh.pause).toFixed(1)}h</Pill>
+              {role === "admin" && (
+                <button
+                  onClick={() => { if (window.confirm(`Supprimer le créneau de ${sh.by} du ${fmtDateShort(sh.checkout)} ?`)) onDeleteShift(sh.rid, sh.by); }}
+                  className="p-1.5 rounded-full" style={{ background: COLORS.departureSoft }}
+                >
+                  <Trash2 size={14} color={COLORS.departure} />
+                </button>
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -1755,6 +1765,12 @@ function App() {
     const nextList = list.some((x) => x.by === name) ? list.map((x) => (x.by === name ? entry : x)) : [...list, entry];
     persistReservations(reservations.map((x) => (x.id === id ? { ...x, shifts: nextList } : x)));
   };
+  const deleteShift = (id, by) => {
+    const current = reservations.find((x) => x.id === id);
+    if (!current) return;
+    const nextList = getShifts(current).filter((x) => x.by !== by);
+    persistReservations(reservations.map((x) => (x.id === id ? { ...x, shifts: nextList } : x)));
+  };
   const updateShiftAndClose = (id, patch) => {
     applyShiftUpdate(id, patch);
     setOpenReservation(null);
@@ -1876,7 +1892,7 @@ function App() {
           />
         )}
         {tab === "prestations" && <PrestationsTab reservations={reservations} onOpen={setOpenReservation} />}
-        {tab === "heures" && <HeuresTab reservations={reservations} quota={quota} role={role} onSetQuota={persistQuota} currentPseudo={identity.type === "employee" ? identity.pseudo : ""} />}
+        {tab === "heures" && <HeuresTab reservations={reservations} quota={quota} role={role} onSetQuota={persistQuota} onDeleteShift={deleteShift} currentPseudo={identity.type === "employee" ? identity.pseudo : ""} />}
         {tab === "indispo" && (
           <IndisponibiliteTab
             items={unavail}
