@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-28-00-20";
+const APP_VERSION = "2026-12-28-00-40";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -964,7 +964,7 @@ function PrestationsTab({ reservations, onOpen }) {
 /* ============================================================
    HEURES TAB
    ============================================================ */
-function HeuresTab({ reservations, quota, role, onSetQuota }) {
+function HeuresTab({ reservations, quota, role, onSetQuota, currentPseudo = "" }) {
   const [cursor, setCursor] = useState(() => {
     const d = new Date();
     return { y: d.getFullYear(), m: d.getMonth() };
@@ -972,9 +972,19 @@ function HeuresTab({ reservations, quota, role, onSetQuota }) {
   const monthKey = `${cursor.y}-${pad(cursor.m + 1)}`;
 
   const shifts = useMemo(
-    () => reservations.filter((r) => r.checkout.startsWith(monthKey)),
-    [reservations, monthKey]
+    () => reservations
+      .filter((r) => r.checkout.startsWith(monthKey))
+      .filter((r) => role === "admin" || (r.shiftBy && r.shiftBy === currentPseudo)),
+    [reservations, monthKey, role, currentPseudo]
   );
+  const byPerson = useMemo(() => {
+    const map = {};
+    shifts.forEach((r) => {
+      const who = r.shiftBy || "Non attribué";
+      map[who] = (map[who] || 0) + shiftHours(r.shiftStart, r.shiftEnd, r.pauseMinutes);
+    });
+    return Object.entries(map);
+  }, [shifts]);
   const total = shifts.reduce((s, r) => s + shiftHours(r.shiftStart, r.shiftEnd, r.pauseMinutes), 0);
   const pct = quota > 0 ? Math.min(100, (total / quota) * 100) : 0;
 
@@ -1022,14 +1032,27 @@ function HeuresTab({ reservations, quota, role, onSetQuota }) {
         )}
       </div>
 
+      {role === "admin" && byPerson.length > 0 && (
+        <div className="mb-4 flex flex-wrap gap-2">
+          {byPerson.map(([who, h]) => (
+            <Pill key={who} tone="amber">{who} : {h.toFixed(1)}h</Pill>
+          ))}
+        </div>
+      )}
+
       <p className="text-xs font-semibold mb-2" style={{ color: COLORS.inkSoft }}>Détail des créneaux</p>
       <div className="space-y-2">
         {shifts.length === 0 && <p className="text-sm" style={{ color: COLORS.inkSoft }}>Aucun créneau ce mois-ci.</p>}
         {shifts.map((r) => (
           <div key={r.id} className="flex items-center justify-between rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
             <div>
-              <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateShort(r.checkout)}</p>
-              <p className="text-xs" style={{ color: COLORS.inkSoft }}>{r.shiftStart || "non renseigné"} → {r.shiftEnd || "non renseigné"} (pause {r.pauseMinutes}min)</p>
+              <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateShort(r.checkout)}{role === "admin" ? ` · ${r.shiftBy || "Non attribué"}` : ""}</p>
+              <p className="text-xs" style={{ color: COLORS.inkSoft }}>Prise {r.shiftStart || "non renseigné"} → fin {r.shiftEnd || "non renseigné"} (pause {r.pauseMinutes}min)</p>
+              {role === "admin" && r.shiftAt && (
+                <p className="text-xs" style={{ color: COLORS.inkSoft }}>
+                  Saisi le {new Date(r.shiftAt).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                </p>
+              )}
             </div>
             <Pill tone="amber">{shiftHours(r.shiftStart, r.shiftEnd, r.pauseMinutes).toFixed(1)}h</Pill>
           </div>
@@ -1716,7 +1739,10 @@ function App() {
     setOpenReservation(null);
   };
   const applyShiftUpdate = (id, patch) => {
-    persistReservations(reservations.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+    const author = identity && identity.type === "employee"
+      ? { shiftBy: identity.pseudo, shiftAt: new Date().toISOString() }
+      : {};
+    persistReservations(reservations.map((x) => (x.id === id ? { ...x, ...patch, ...author } : x)));
   };
   const updateShiftAndClose = (id, patch) => {
     applyShiftUpdate(id, patch);
@@ -1839,7 +1865,7 @@ function App() {
           />
         )}
         {tab === "prestations" && <PrestationsTab reservations={reservations} onOpen={setOpenReservation} />}
-        {tab === "heures" && <HeuresTab reservations={reservations} quota={quota} role={role} onSetQuota={persistQuota} />}
+        {tab === "heures" && <HeuresTab reservations={reservations} quota={quota} role={role} onSetQuota={persistQuota} currentPseudo={identity.type === "employee" ? identity.pseudo : ""} />}
         {tab === "indispo" && (
           <IndisponibiliteTab
             items={unavail}
