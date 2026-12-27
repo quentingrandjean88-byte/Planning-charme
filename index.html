@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-27-23-40";
+const APP_VERSION = "2026-12-28-00-05";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -942,10 +942,16 @@ function PrestationsTab({ reservations, onOpen }) {
               {e.type === "arr" ? "Arrivée" : "Départ"} · {fmtDateShort(e.date)}
             </p>
             <p className="text-xs" style={{ color: COLORS.inkSoft }}>
-              {e.r.guests} pers ·{" "}
-              <span style={(e.r.bedsSingle || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.bedsSingle || 0} lits simples</span> ·{" "}
-              <span style={(e.r.bedsDouble || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.bedsDouble || 0} lits doubles</span> ·{" "}
-              <span style={(e.r.towels || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.towels || 0} serviettes</span>
+              {e.type === "arr" ? (
+                <>
+                  {e.r.guests} pers ·{" "}
+                  <span style={(e.r.bedsSingle || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.bedsSingle || 0} lits simples</span> ·{" "}
+                  <span style={(e.r.bedsDouble || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.bedsDouble || 0} lits doubles</span> ·{" "}
+                  <span style={(e.r.towels || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.towels || 0} serviettes</span>
+                </>
+              ) : (
+                <>{e.r.guests} pers</>
+              )}
             </p>
           </div>
           <Pill tone={e.type === "arr" ? "arrival" : "departure"}>{fmtDateLong(e.date).split(" ")[0]}</Pill>
@@ -1120,7 +1126,7 @@ function IndisponibiliteTab({ items, onAdd, onDelete, currentPseudo }) {
 /* ============================================================
    DIVERS TAB (liste de courses)
    ============================================================ */
-function DiversTab({ items, onAdd, onToggle, onDelete, placeholder = "Ajouter un article…", emptyText = "Liste vide. Ajoute ce qu'il manque !", doneLabel = "Achetés" }) {
+function DiversTab({ canDelete = false, items, onAdd, onToggle, onDelete, placeholder = "Ajouter un article…", emptyText = "Liste vide. Ajoute ce qu'il manque !", doneLabel = "Achetés" }) {
   const [text, setText] = useState("");
   const submit = () => {
     if (!text.trim()) return;
@@ -1153,7 +1159,7 @@ function DiversTab({ items, onAdd, onToggle, onDelete, placeholder = "Ajouter un
           <div key={it.id} className="flex items-center gap-3 rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
             <button onClick={() => onToggle(it.id)} className="w-5 h-5 rounded-md border-2 shrink-0" style={{ borderColor: COLORS.amber }} />
             <p className="flex-1 text-sm" style={{ color: COLORS.ink }}>{it.text}</p>
-            <button onClick={() => onDelete(it.id)}><Trash2 size={15} color={COLORS.inkSoft} /></button>
+            {canDelete && <button onClick={() => onDelete(it.id)}><Trash2 size={15} color={COLORS.inkSoft} /></button>}
           </div>
         ))}
         {done.length > 0 && (
@@ -1165,7 +1171,7 @@ function DiversTab({ items, onAdd, onToggle, onDelete, placeholder = "Ajouter un
                   <Check size={13} color="white" />
                 </button>
                 <p className="flex-1 text-sm line-through" style={{ color: COLORS.inkSoft }}>{it.text}</p>
-                <button onClick={() => onDelete(it.id)}><Trash2 size={15} color={COLORS.inkSoft} /></button>
+                {canDelete && <button onClick={() => onDelete(it.id)}><Trash2 size={15} color={COLORS.inkSoft} /></button>}
               </div>
             ))}
           </>
@@ -1831,6 +1837,7 @@ function App() {
         )}
         {tab === "afaire" && (
           <DiversTab
+            canDelete={role === "admin"}
             items={todos}
             onAdd={(it) => persistTodos([...todos, it])}
             onToggle={(id) => persistTodos(todos.map((x) => (x.id === id ? { ...x, done: !x.done } : x)))}
@@ -1843,6 +1850,7 @@ function App() {
 
         {tab === "divers" && (
           <DiversTab
+            canDelete={role === "admin"}
             items={shopping}
             onAdd={(it) => persistShopping([...shopping, it])}
             onToggle={(id) => persistShopping(shopping.map((x) => (x.id === id ? { ...x, done: !x.done } : x)))}
