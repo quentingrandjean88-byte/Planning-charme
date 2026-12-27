@@ -1,8 +1,14 @@
 <!DOCTYPE html>
+<!--
+  Les Charmes de Saint Léo — application de gestion de planning et de ménage.
+  © 2026 Quentin Grandjean. Tous droits réservés.
+  Conception et développement : Quentin Grandjean.
+-->
 <html lang="fr">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="author" content="Quentin Grandjean">
 <title>Les charmes de Saint Léo</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap">
 <script src="https://cdn.tailwindcss.com/3.4.17"></script>
@@ -1793,6 +1799,8 @@ function App() {
     </div>
   );
 }
+
+console.log("%cLes Charmes de Saint Léo — application de gestion de planning", "font-weight:bold", "\n© 2026 Quentin Grandjean. Tous droits réservés.");
 
 const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(React.createElement(App));
