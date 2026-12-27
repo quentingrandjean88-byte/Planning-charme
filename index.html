@@ -197,7 +197,8 @@ const TIME_SLOTS_OR_EMPTY = ["", ...TIME_SLOTS];
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const GUEST_OPTIONS = range(1, 16);
 const NIGHT_OPTIONS = range(1, 30);
-const BED_OPTIONS = range(0, 7);
+const BED_SINGLE_OPTIONS = range(0, 12);
+const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
 const COLORS = {
@@ -330,7 +331,8 @@ function mergeICSReservations(text, existing) {
         guestArrivalTime: "16:00",
         guestDepartureTime: "11:00",
         guests: 1,
-        beds: 0,
+        bedsSingle: 0,
+        bedsDouble: 0,
         towels: 0,
         shiftStart: "",
         shiftEnd: "",
@@ -517,7 +519,8 @@ function ReservationForm({ initial, onSave, onDelete, onClose }) {
       guestArrivalTime: "16:00",
       guestDepartureTime: "11:00",
       guests: 1,
-      beds: 0,
+      bedsSingle: 0,
+      bedsDouble: 0,
       towels: 0,
       shiftStart: "",
       shiftEnd: "",
@@ -545,9 +548,12 @@ function ReservationForm({ initial, onSave, onDelete, onClose }) {
 
         <div className="grid grid-cols-2 gap-3 pt-2">
           <Select label="Voyageurs" value={r.guests} onChange={(v) => set("guests")(Number(v))} options={GUEST_OPTIONS} />
-          <Select label="Lits à faire" value={r.beds} onChange={(v) => set("beds")(Number(v))} options={BED_OPTIONS} />
+          <Select label="Serviettes" value={r.towels} onChange={(v) => set("towels")(Number(v))} options={TOWEL_OPTIONS} />
         </div>
-        <Select label="Serviettes" value={r.towels} onChange={(v) => set("towels")(Number(v))} options={TOWEL_OPTIONS} />
+        <div className="grid grid-cols-2 gap-3">
+          <Select label="Lits simples à faire" value={r.bedsSingle} onChange={(v) => set("bedsSingle")(Number(v))} options={BED_SINGLE_OPTIONS} />
+          <Select label="Lits doubles à faire" value={r.bedsDouble} onChange={(v) => set("bedsDouble")(Number(v))} options={BED_DOUBLE_OPTIONS} />
+        </div>
 
         <div className="h-px my-3" style={{ background: COLORS.line }} />
         <p className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>Créneau de ménage</p>
@@ -630,7 +636,7 @@ function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Crénea
 
 function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, typeLabel, showShift = true }) {
   const nights = diffNights(r.checkin, r.checkout) || 1;
-  const statGridCols = compact ? "grid-cols-2" : "grid-cols-4";
+  const statGridCols = compact ? "grid-cols-2" : "grid-cols-3";
   const statPad = compact ? "p-1.5" : "p-2";
   const statIcon = compact ? 13 : 15;
   const statNumClass = compact ? "font-semibold text-xs" : "font-semibold text-sm";
@@ -682,10 +688,15 @@ function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, 
           <p className={statNumClass} style={{ color: COLORS.ink }}>{r.guests}</p>
           <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>voyageurs</p>
         </div>
-        <div className={`rounded-xl ${statPad}`} style={{ background: r.beds > 0 ? COLORS.departureSoft : COLORS.surface, border: `1px solid ${r.beds > 0 ? COLORS.departure : COLORS.line}` }}>
-          <BedDouble size={statIcon} className="mx-auto mb-1" color={r.beds > 0 ? COLORS.departure : COLORS.inkSoft} />
-          <p className={statNumClassStrong} style={{ color: r.beds > 0 ? COLORS.departure : COLORS.ink }}>{r.beds}</p>
-          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>lits</p>
+        <div className={`rounded-xl ${statPad}`} style={{ background: r.bedsSingle > 0 ? COLORS.departureSoft : COLORS.surface, border: `1px solid ${r.bedsSingle > 0 ? COLORS.departure : COLORS.line}` }}>
+          <BedDouble size={statIcon} className="mx-auto mb-1" color={r.bedsSingle > 0 ? COLORS.departure : COLORS.inkSoft} />
+          <p className={statNumClassStrong} style={{ color: r.bedsSingle > 0 ? COLORS.departure : COLORS.ink }}>{r.bedsSingle}</p>
+          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>lits simples</p>
+        </div>
+        <div className={`rounded-xl ${statPad}`} style={{ background: r.bedsDouble > 0 ? COLORS.departureSoft : COLORS.surface, border: `1px solid ${r.bedsDouble > 0 ? COLORS.departure : COLORS.line}` }}>
+          <BedDouble size={statIcon} className="mx-auto mb-1" color={r.bedsDouble > 0 ? COLORS.departure : COLORS.inkSoft} />
+          <p className={statNumClassStrong} style={{ color: r.bedsDouble > 0 ? COLORS.departure : COLORS.ink }}>{r.bedsDouble}</p>
+          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>lits doubles</p>
         </div>
         <div className={`rounded-xl ${statPad}`} style={{ background: r.towels > 0 ? COLORS.departureSoft : COLORS.surface, border: `1px solid ${r.towels > 0 ? COLORS.departure : COLORS.line}` }}>
           <Bath size={statIcon} className="mx-auto mb-1" color={r.towels > 0 ? COLORS.departure : COLORS.inkSoft} />
@@ -910,7 +921,7 @@ function PrestationsTab({ reservations, onOpen }) {
               {e.type === "arr" ? "Arrivée" : "Départ"} · {fmtDateShort(e.date)}
             </p>
             <p className="text-xs" style={{ color: COLORS.inkSoft }}>
-              {e.r.guests} pers · {e.r.beds} lits · {e.r.towels} serviettes
+              {e.r.guests} pers · {e.r.bedsSingle} lits simples · {e.r.bedsDouble} lits doubles · {e.r.towels} serviettes
             </p>
           </div>
           <Pill tone={e.type === "arr" ? "arrival" : "departure"}>{fmtDateLong(e.date).split(" ")[0]}</Pill>
