@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-28-00-55";
+const APP_VERSION = "2026-12-28-01-10";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -249,6 +249,14 @@ const fmtDateShort = (iso) => {
 const timeToMinutes = (t) => {
   const [h, m] = t.split(":").map(Number);
   return h * 60 + m;
+};
+let CURRENT_NAME = "";
+const getShifts = (r) => {
+  if (Array.isArray(r.shifts)) return r.shifts;
+  if (r.shiftStart || r.shiftEnd) {
+    return [{ by: r.shiftBy || "Non attribué", start: r.shiftStart || "", end: r.shiftEnd || "", pause: r.pauseMinutes || 0, at: r.shiftAt || null }];
+  }
+  return [];
 };
 const shiftHours = (start, end, pause) => {
   if (!start || !end) return 0;
@@ -557,14 +565,6 @@ function ReservationForm({ initial, onSave, onDelete, onClose }) {
           <Select label="Lits doubles à faire" value={r.bedsDouble} onChange={(v) => set("bedsDouble")(Number(v))} options={BED_DOUBLE_OPTIONS} />
         </div>
 
-        <div className="h-px my-3" style={{ background: COLORS.line }} />
-        <p className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>Créneau de ménage</p>
-        <div className="grid grid-cols-2 gap-3">
-          <Select label="Prise de poste" value={r.shiftStart} onChange={set("shiftStart")} options={TIME_SLOTS_OR_EMPTY} />
-          <Select label="Fin de service" value={r.shiftEnd} onChange={set("shiftEnd")} options={TIME_SLOTS_OR_EMPTY} />
-        </div>
-        <Select label="Pause" value={r.pauseMinutes} onChange={(v) => set("pauseMinutes")(Number(v))} options={PAUSE_OPTIONS} suffix=" min" />
-
         <label className="block pt-1">
           <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Instructions pour la femme de ménage</span>
           <textarea
@@ -603,10 +603,11 @@ function ReservationForm({ initial, onSave, onDelete, onClose }) {
 /* ============================================================
    RESERVATION CARD BODY (shared content, used standalone and inline in day view)
    ============================================================ */
-function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Créneau de ménage" }) {
-  const [start, setStart] = useState(r.shiftStart);
-  const [end, setEnd] = useState(r.shiftEnd);
-  const [pause, setPause] = useState(r.pauseMinutes);
+function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Mon créneau de ménage" }) {
+  const mine = getShifts(r).find((x) => x.by === CURRENT_NAME);
+  const [start, setStart] = useState(mine ? mine.start : "");
+  const [end, setEnd] = useState(mine ? mine.end : "");
+  const [pause, setPause] = useState(mine ? mine.pause : 0);
   const hours = shiftHours(start, end, pause);
   const [saved, setSaved] = useState(false);
 
@@ -625,7 +626,7 @@ function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Crénea
       )}
       {(role === "employee" || role === "admin") && (
         <button
-          onClick={() => { onUpdateShift(r.id, { shiftStart: start, shiftEnd: end, pauseMinutes: pause }); setSaved(true); }}
+          onClick={() => { onUpdateShift(r.id, { start, end, pause }); setSaved(true); }}
           className="w-full rounded-xl py-3 font-semibold text-white"
           style={{ background: COLORS.ink }}
         >
@@ -971,22 +972,27 @@ function HeuresTab({ reservations, quota, role, onSetQuota, currentPseudo = "" }
   });
   const monthKey = `${cursor.y}-${pad(cursor.m + 1)}`;
 
-  const shifts = useMemo(
-    () => reservations
+  const shifts = useMemo(() => {
+    const out = [];
+    reservations
       .filter((r) => r.checkout.startsWith(monthKey))
-      .filter((r) => r.shiftStart && r.shiftEnd)
-      .filter((r) => role === "admin" || (r.shiftBy && r.shiftBy === currentPseudo)),
-    [reservations, monthKey, role, currentPseudo]
-  );
+      .forEach((r) => {
+        getShifts(r).forEach((sh, i) => {
+          if (!sh.start || !sh.end) return;
+          if (role !== "admin" && sh.by !== currentPseudo) return;
+          out.push({ key: `${r.id}-${i}`, checkout: r.checkout, ...sh });
+        });
+      });
+    return out.sort((x, y) => x.checkout.localeCompare(y.checkout));
+  }, [reservations, monthKey, role, currentPseudo]);
   const byPerson = useMemo(() => {
     const map = {};
-    shifts.forEach((r) => {
-      const who = r.shiftBy || "Non attribué";
-      map[who] = (map[who] || 0) + shiftHours(r.shiftStart, r.shiftEnd, r.pauseMinutes);
+    shifts.forEach((sh) => {
+      map[sh.by] = (map[sh.by] || 0) + shiftHours(sh.start, sh.end, sh.pause);
     });
     return Object.entries(map);
   }, [shifts]);
-  const total = shifts.reduce((s, r) => s + shiftHours(r.shiftStart, r.shiftEnd, r.pauseMinutes), 0);
+  const total = shifts.reduce((t, sh) => t + shiftHours(sh.start, sh.end, sh.pause), 0);
   const pct = quota > 0 ? Math.min(100, (total / quota) * 100) : 0;
 
   const changeMonth = (delta) => {
@@ -1044,18 +1050,18 @@ function HeuresTab({ reservations, quota, role, onSetQuota, currentPseudo = "" }
       <p className="text-xs font-semibold mb-2" style={{ color: COLORS.inkSoft }}>Détail des créneaux</p>
       <div className="space-y-2">
         {shifts.length === 0 && <p className="text-sm" style={{ color: COLORS.inkSoft }}>Aucune heure renseignée ce mois-ci.</p>}
-        {shifts.map((r) => (
-          <div key={r.id} className="flex items-center justify-between rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+        {shifts.map((sh) => (
+          <div key={sh.key} className="flex items-center justify-between rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
             <div>
-              <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateShort(r.checkout)}{role === "admin" ? ` · ${r.shiftBy || "Non attribué"}` : ""}</p>
-              <p className="text-xs" style={{ color: COLORS.inkSoft }}>Prise {r.shiftStart || "non renseigné"} → fin {r.shiftEnd || "non renseigné"} (pause {r.pauseMinutes}min)</p>
-              {role === "admin" && r.shiftAt && (
+              <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateShort(sh.checkout)}{role === "admin" ? ` · ${sh.by}` : ""}</p>
+              <p className="text-xs" style={{ color: COLORS.inkSoft }}>Prise {sh.start} → fin {sh.end} (pause {sh.pause || 0}min)</p>
+              {role === "admin" && sh.at && (
                 <p className="text-xs" style={{ color: COLORS.inkSoft }}>
-                  Saisi le {new Date(r.shiftAt).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                  Saisi le {new Date(sh.at).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
                 </p>
               )}
             </div>
-            <Pill tone="amber">{shiftHours(r.shiftStart, r.shiftEnd, r.pauseMinutes).toFixed(1)}h</Pill>
+            <Pill tone="amber">{shiftHours(sh.start, sh.end, sh.pause).toFixed(1)}h</Pill>
           </div>
         ))}
       </div>
@@ -1521,7 +1527,7 @@ function DayDetailModal({ iso, reservations, items, observations, role, currentP
               </div>
             </div>
             <div className="h-px" style={{ background: COLORS.line }} />
-            <ShiftEditor r={depItem.r} role={role} onUpdateShift={onUpdateShift} title="Créneau de ménage (jour de roulement)" />
+            <ShiftEditor r={depItem.r} role={role} onUpdateShift={onUpdateShift} title="Mon créneau de ménage (jour de roulement)" />
           </>
         )}
 
@@ -1700,6 +1706,7 @@ function App() {
   }, []);
 
   const role = identity ? (identity.type === "admin" ? "admin" : "employee") : null;
+  CURRENT_NAME = identity ? (identity.type === "employee" ? identity.pseudo : "Propriétaire") : "";
 
   const changeProfile = () => {
     setIdentity(null);
@@ -1740,13 +1747,13 @@ function App() {
     setOpenReservation(null);
   };
   const applyShiftUpdate = (id, patch) => {
+    const name = identity && identity.type === "employee" ? identity.pseudo : "Propriétaire";
     const current = reservations.find((x) => x.id === id);
-    const author = identity && identity.type === "employee"
-      ? { shiftBy: identity.pseudo, shiftAt: new Date().toISOString() }
-      : (current && current.shiftBy
-          ? {}
-          : { shiftBy: "Propriétaire", shiftAt: new Date().toISOString() });
-    persistReservations(reservations.map((x) => (x.id === id ? { ...x, ...patch, ...author } : x)));
+    if (!current) return;
+    const list = getShifts(current);
+    const entry = { by: name, start: patch.start, end: patch.end, pause: patch.pause, at: new Date().toISOString() };
+    const nextList = list.some((x) => x.by === name) ? list.map((x) => (x.by === name ? entry : x)) : [...list, entry];
+    persistReservations(reservations.map((x) => (x.id === id ? { ...x, shifts: nextList } : x)));
   };
   const updateShiftAndClose = (id, patch) => {
     applyShiftUpdate(id, patch);
