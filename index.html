@@ -1,0 +1,1801 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Les charmes de Saint Léo</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.4/babel.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+<style>
+  html, body { margin: 0; padding: 0; background: #ECEAE2; }
+  #root { min-height: 100vh; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+  window.firebase.initializeApp({
+    apiKey: "AIzaSyAWG04HXV-TS00UMk0J_ZPXVlpSdRhRkxU",
+    authDomain: "les-charmes-de-saint-leo.firebaseapp.com",
+    projectId: "les-charmes-de-saint-leo",
+    storageBucket: "les-charmes-de-saint-leo.firebasestorage.app",
+    messagingSenderId: "907612125698",
+    appId: "1:907612125698:web:1a067f2f8f2479d334051b"
+  });
+</script>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useCallback, useMemo, useRef } = React;
+
+/* ============================================================
+   ICONS (minimal inline SVGs — replaces lucide-react, which
+   needs a bundler and has no reliable plain-<script> CDN build)
+   ============================================================ */
+function makeIcon(path) {
+  return function Icon({ size = 18, color = "currentColor", className = "", style = {} }) {
+    return React.createElement(
+      "svg",
+      {
+        width: size, height: size, viewBox: "0 0 24 24", fill: "none",
+        stroke: color, strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round",
+        className, style,
+      },
+      path
+    );
+  };
+}
+const el = React.createElement;
+const CalendarDays = makeIcon([
+  el("rect", { key: 1, x: 3, y: 4, width: 18, height: 18, rx: 2 }),
+  el("line", { key: 2, x1: 16, y1: 2, x2: 16, y2: 6 }),
+  el("line", { key: 3, x1: 8, y1: 2, x2: 8, y2: 6 }),
+  el("line", { key: 4, x1: 3, y1: 10, x2: 21, y2: 10 }),
+  el("path", { key: 5, d: "M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01" }),
+]);
+const ListChecks = makeIcon([
+  el("path", { key: 1, d: "m3 7 2 2 4-4" }),
+  el("path", { key: 2, d: "m3 15 2 2 4-4" }),
+  el("path", { key: 3, d: "M13 6h8" }),
+  el("path", { key: 4, d: "M13 14h8" }),
+]);
+const Clock = makeIcon([
+  el("circle", { key: 1, cx: 12, cy: 12, r: 10 }),
+  el("polyline", { key: 2, points: "12 6 12 12 16 14" }),
+]);
+const CalendarOff = makeIcon([
+  el("path", { key: 1, d: "M4.18 4.18A2 2 0 0 0 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 1.82-1.18" }),
+  el("path", { key: 2, d: "M21 15.5V6a2 2 0 0 0-2-2H9.5" }),
+  el("path", { key: 3, d: "M16 2v4" }),
+  el("path", { key: 4, d: "M3 10h7" }),
+  el("path", { key: 5, d: "M21 10h-5.5" }),
+  el("line", { key: 6, x1: 2, y1: 2, x2: 22, y2: 22 }),
+]);
+const ShoppingCart = makeIcon([
+  el("circle", { key: 1, cx: 8, cy: 21, r: 1 }),
+  el("circle", { key: 2, cx: 19, cy: 21, r: 1 }),
+  el("path", { key: 3, d: "M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12" }),
+]);
+const ChevronLeft = makeIcon([el("polyline", { points: "15 18 9 12 15 6" })]);
+const ChevronRight = makeIcon([el("polyline", { points: "9 18 15 12 9 6" })]);
+const X = makeIcon([el("line", { key: 1, x1: 18, y1: 6, x2: 6, y2: 18 }), el("line", { key: 2, x1: 6, y1: 6, x2: 18, y2: 18 })]);
+const Plus = makeIcon([el("line", { key: 1, x1: 12, y1: 5, x2: 12, y2: 19 }), el("line", { key: 2, x1: 5, y1: 12, x2: 19, y2: 12 })]);
+const Trash2 = makeIcon([
+  el("polyline", { key: 1, points: "3 6 5 6 21 6" }),
+  el("path", { key: 2, d: "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" }),
+  el("line", { key: 3, x1: 10, y1: 11, x2: 10, y2: 17 }),
+  el("line", { key: 4, x1: 14, y1: 11, x2: 14, y2: 17 }),
+]);
+const Lock = makeIcon([
+  el("rect", { key: 1, x: 3, y: 11, width: 18, height: 11, rx: 2 }),
+  el("path", { key: 2, d: "M7 11V7a5 5 0 0 1 10 0v4" }),
+]);
+const LogOut = makeIcon([
+  el("path", { key: 1, d: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" }),
+  el("polyline", { key: 2, points: "16 17 21 12 16 7" }),
+  el("line", { key: 3, x1: 21, y1: 12, x2: 9, y2: 12 }),
+]);
+const Users = makeIcon([
+  el("path", { key: 1, d: "M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" }),
+  el("circle", { key: 2, cx: 9, cy: 7, r: 4 }),
+  el("path", { key: 3, d: "M23 21v-2a4 4 0 0 0-3-3.87" }),
+  el("path", { key: 4, d: "M16 3.13a4 4 0 0 1 0 7.75" }),
+]);
+const BedDouble = makeIcon([
+  el("path", { key: 1, d: "M2 20v-8a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v8" }),
+  el("path", { key: 2, d: "M4 10V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4" }),
+  el("line", { key: 3, x1: 2, y1: 20, x2: 22, y2: 20 }),
+  el("line", { key: 4, x1: 12, y1: 10, x2: 12, y2: 14 }),
+]);
+const Bath = makeIcon([
+  el("path", { key: 1, d: "M9 6 6.5 3.5a1.5 1.5 0 0 0-1 2.5L7 8" }),
+  el("path", { key: 2, d: "M4 12h16v3a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" }),
+  el("line", { key: 3, x1: 4, y1: 19, x2: 4, y2: 21 }),
+  el("line", { key: 4, x1: 20, y1: 19, x2: 20, y2: 21 }),
+  el("line", { key: 5, x1: 2, y1: 12, x2: 22, y2: 12 }),
+]);
+const Moon = makeIcon([el("path", { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z" })]);
+const Sparkles = makeIcon([
+  el("path", { d: "M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8" }),
+]);
+const Settings = makeIcon([
+  el("circle", { key: 1, cx: 12, cy: 12, r: 3 }),
+  el("path", { key: 2, d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" }),
+]);
+const Check = makeIcon([el("polyline", { points: "20 6 9 17 4 12" })]);
+const Pencil = makeIcon([
+  el("path", { key: 1, d: "M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" }),
+]);
+const Download = makeIcon([
+  el("path", { key: 1, d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }),
+  el("polyline", { key: 2, points: "7 10 12 15 17 10" }),
+  el("line", { key: 3, x1: 12, y1: 15, x2: 12, y2: 3 }),
+]);
+const ClipboardPaste = makeIcon([
+  el("rect", { key: 1, x: 8, y: 2, width: 8, height: 4, rx: 1 }),
+  el("path", { key: 2, d: "M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8" }),
+  el("path", { key: 3, d: "M16 4h2a2 2 0 0 1 2 2v3" }),
+  el("path", { key: 4, d: "M21 14H11" }),
+  el("path", { key: 5, d: "m15 10-4 4 4 4" }),
+]);
+const CheckCircle2 = makeIcon([
+  el("path", { key: 1, d: "M22 11.08V12a10 10 0 1 1-5.93-9.14" }),
+  el("polyline", { key: 2, points: "22 4 12 14.01 9 11.01" }),
+]);
+const AlertCircle = makeIcon([
+  el("circle", { key: 1, cx: 12, cy: 12, r: 10 }),
+  el("line", { key: 2, x1: 12, y1: 8, x2: 12, y2: 12 }),
+  el("line", { key: 3, x1: 12, y1: 16, x2: 12.01, y2: 16 }),
+]);
+
+/* ============================================================
+   FONTS
+   ============================================================ */
+function useFonts() {
+  useEffect(() => {
+    const id = "planning-menage-fonts";
+    if (document.getElementById(id)) return;
+    const link = document.createElement("link");
+    link.id = id;
+    link.rel = "stylesheet";
+    link.href =
+      "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap";
+    document.head.appendChild(link);
+  }, []);
+}
+
+/* ============================================================
+   CONSTANTS
+   ============================================================ */
+const MOIS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
+const JOURS_COURTS = ["L","M","M","J","V","S","D"];
+const JOURS_LONGS = ["Lundi","Mardi","Mercredi","Jeudi","Vendredi","Samedi","Dimanche"];
+
+const TIME_SLOTS = (() => {
+  const out = [];
+  for (let h = 6; h <= 23; h++) {
+    for (const m of [0, 30]) {
+      if (h === 23 && m === 30) continue;
+      out.push(`${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`);
+    }
+  }
+  return out;
+})();
+const PAUSE_OPTIONS = [0, 15, 30, 45, 60, 90, 120];
+const TIME_SLOTS_OR_EMPTY = ["", ...TIME_SLOTS];
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+const GUEST_OPTIONS = range(1, 16);
+const NIGHT_OPTIONS = range(1, 30);
+const BED_OPTIONS = range(0, 7);
+const TOWEL_OPTIONS = range(0, 12);
+
+const COLORS = {
+  canvas: "#ECEAE2",
+  surface: "#FBFAF7",
+  ink: "#20281F",
+  inkSoft: "#5B6459",
+  line: "#DAD6C9",
+  arrival: "#3F6D52",
+  arrivalSoft: "#DCE9DF",
+  departure: "#A5402C",
+  departureSoft: "#F0DAD3",
+  amber: "#C08A2E",
+  amberSoft: "#F3E4C4",
+  occupied: "#DEDACD",
+  occupiedText: "#8C8570",
+};
+
+/* ============================================================
+   DATE HELPERS
+   ============================================================ */
+const pad = (n) => String(n).padStart(2, "0");
+const toISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fromISO = (s) => {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+};
+const todayISO = () => toISO(new Date());
+const addDays = (iso, n) => {
+  const d = fromISO(iso);
+  d.setDate(d.getDate() + n);
+  return toISO(d);
+};
+const diffNights = (inISO, outISO) => {
+  const a = fromISO(inISO), b = fromISO(outISO);
+  return Math.round((b - a) / 86400000);
+};
+const fmtDateLong = (iso) => {
+  const d = fromISO(iso);
+  return `${JOURS_LONGS[(d.getDay() + 6) % 7]} ${d.getDate()} ${MOIS[d.getMonth()].toLowerCase()}`;
+};
+const fmtDateShort = (iso) => {
+  const d = fromISO(iso);
+  return `${d.getDate()} ${MOIS[d.getMonth()].slice(0, 3)}`;
+};
+const timeToMinutes = (t) => {
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + m;
+};
+const shiftHours = (start, end, pause) => {
+  if (!start || !end) return 0;
+  let mins = timeToMinutes(end) - timeToMinutes(start) - (pause || 0);
+  if (mins < 0) mins = 0;
+  return mins / 60;
+};
+const uid = () => Math.random().toString(36).slice(2, 10);
+function findOccupyingReservation(iso, reservations) {
+  return reservations.find((r) => r.checkin < iso && iso < r.checkout) || null;
+}
+
+/* ============================================================
+   ICAL (Airbnb) IMPORT HELPERS
+   ============================================================ */
+function unfoldICS(text) {
+  const lines = text.split(/\r\n|\n|\r/);
+  const out = [];
+  for (const line of lines) {
+    if ((line.startsWith(" ") || line.startsWith("\t")) && out.length) {
+      out[out.length - 1] += line.slice(1);
+    } else {
+      out.push(line);
+    }
+  }
+  return out;
+}
+function icsDateToISO(v) {
+  if (!v) return null;
+  const m = v.match(/^(\d{4})(\d{2})(\d{2})/);
+  if (!m) return null;
+  return `${m[1]}-${m[2]}-${m[3]}`;
+}
+function parseICSEvents(text) {
+  const lines = unfoldICS(text);
+  const events = [];
+  let cur = null;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (line.startsWith("BEGIN:VEVENT")) { cur = {}; }
+    else if (line.startsWith("END:VEVENT")) { if (cur) events.push(cur); cur = null; }
+    else if (cur) {
+      const idx = line.indexOf(":");
+      if (idx === -1) continue;
+      const key = line.slice(0, idx).toUpperCase();
+      const value = line.slice(idx + 1);
+      if (key.startsWith("DTSTART")) cur.dtstart = value;
+      else if (key.startsWith("DTEND")) cur.dtend = value;
+      else if (key.startsWith("UID")) cur.uid = value;
+      else if (key.startsWith("SUMMARY")) cur.summary = value;
+    }
+  }
+  return events;
+}
+function mergeICSReservations(text, existing) {
+  const events = parseICSEvents(text);
+  const next = [...existing];
+  const byUid = {};
+  next.forEach((r) => { if (r.airbnbUid) byUid[r.airbnbUid] = r; });
+  let added = 0, updated = 0, skipped = 0;
+  for (const ev of events) {
+    const summary = (ev.summary || "").toLowerCase();
+    if (summary.includes("not available") || summary.includes("indisponible") || summary.includes("blocked")) {
+      skipped++;
+      continue;
+    }
+    const checkin = icsDateToISO(ev.dtstart);
+    const checkout = icsDateToISO(ev.dtend);
+    if (!checkin || !checkout || checkin === checkout) { skipped++; continue; }
+    const key = ev.uid || `${checkin}_${checkout}`;
+    const existingR = byUid[key];
+    if (existingR) {
+      existingR.checkin = checkin;
+      existingR.checkout = checkout;
+      updated++;
+    } else {
+      const fresh = {
+        id: uid(),
+        airbnbUid: key,
+        checkin,
+        checkout,
+        guestArrivalTime: "16:00",
+        guestDepartureTime: "11:00",
+        guests: 1,
+        beds: 0,
+        towels: 0,
+        shiftStart: "",
+        shiftEnd: "",
+        pauseMinutes: 0,
+        notes: "",
+      };
+      next.push(fresh);
+      byUid[key] = fresh;
+      added++;
+    }
+  }
+  return { next, added, updated, skipped, total: events.length };
+}
+
+/* ============================================================
+   STORAGE HELPERS (Firebase Firestore, via the compat SDK loaded
+   by <script> tags in index.html — this runs on a real site, not
+   inside a Claude artifact, so the SDK loads normally)
+   ============================================================ */
+function reportSyncError(context, detail) {
+  const message = typeof detail === "string" ? detail : (detail && detail.message) || String(detail);
+  console.error(`Erreur de stockage (${context}):`, detail);
+  window.dispatchEvent(new CustomEvent("sync-error", { detail: { context, message } }));
+}
+
+function getDb() {
+  return window.firebase.firestore();
+}
+
+async function loadShared(key, fallback) {
+  try {
+    const snap = await getDb().collection("app-data").doc(key).get();
+    if (!snap.exists) return fallback;
+    const data = snap.data();
+    return data && data.value ? JSON.parse(data.value) : fallback;
+  } catch (e) {
+    reportSyncError(`lecture de "${key}"`, e);
+    return fallback;
+  }
+}
+async function saveShared(key, value) {
+  try {
+    await getDb().collection("app-data").doc(key).set({ value: JSON.stringify(value) });
+  } catch (e) {
+    reportSyncError(`écriture de "${key}"`, e);
+  }
+}
+
+/* ============================================================
+   SMALL UI PRIMITIVES
+   ============================================================ */
+function Select({ value, onChange, options, label, suffix = "" }) {
+  return (
+    <label className="block">
+      {label && <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>{label}</span>}
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full rounded-xl border px-3 py-2.5 text-[15px] font-medium bg-white focus:outline-none focus:ring-2"
+        style={{ borderColor: COLORS.line, color: COLORS.ink, ringColor: COLORS.amber }}
+      >
+        {options.map((o) => (
+          <option key={o} value={o}>{o === "" ? "Non renseigné" : `${o}${suffix}`}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function DateField({ value, onChange, label }) {
+  return (
+    <label className="block">
+      {label && <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>{label}</span>}
+      <input
+        type="date"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full rounded-xl border px-3 py-2.5 text-[15px] font-medium bg-white focus:outline-none focus:ring-2"
+        style={{ borderColor: COLORS.line, color: COLORS.ink }}
+      />
+    </label>
+  );
+}
+
+function Pill({ children, tone = "default" }) {
+  const tones = {
+    default: { bg: COLORS.canvas, fg: COLORS.inkSoft },
+    arrival: { bg: COLORS.arrivalSoft, fg: COLORS.arrival },
+    departure: { bg: COLORS.departureSoft, fg: COLORS.departure },
+    amber: { bg: COLORS.amberSoft, fg: COLORS.amber },
+  };
+  const t = tones[tone];
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold"
+      style={{ background: t.bg, color: t.fg }}
+    >
+      {children}
+    </span>
+  );
+}
+
+function Modal({ title, onClose, children }) {
+  const scrollRef = useRef(null);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, []);
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+      <div className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <button
+        onClick={onClose}
+        aria-label="Fermer"
+        className="fixed top-4 right-4 z-[60] w-10 h-10 rounded-full flex items-center justify-center shadow-lg"
+        style={{ background: COLORS.ink }}
+      >
+        <X size={20} color="white" />
+      </button>
+      <div
+        ref={scrollRef}
+        className="relative w-full sm:max-w-md max-h-[68vh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-3xl p-5"
+        style={{ background: COLORS.surface, WebkitOverflowScrolling: "touch" }}
+      >
+        <h3 className="text-lg font-semibold mb-4 pr-10" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>{title}</h3>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   PIN GATE (role switching)
+   ============================================================ */
+function PinModal({ onClose, onSuccess, expectedPin, allowSetup, title, subtitle }) {
+  const [pin, setPin] = useState("");
+  const [err, setErr] = useState("");
+  const submit = () => {
+    if (allowSetup && !expectedPin) {
+      if (pin.length !== 4) { setErr("Choisis un code à 4 chiffres."); return; }
+      onSuccess(pin);
+      return;
+    }
+    if (pin === expectedPin) onSuccess(pin);
+    else setErr("Code incorrect.");
+  };
+  return (
+    <Modal title={title || (allowSetup && !expectedPin ? "Créer ton code propriétaire" : "Code propriétaire")} onClose={onClose}>
+      <p className="text-sm mb-3" style={{ color: COLORS.inkSoft }}>
+        {subtitle || (allowSetup && !expectedPin
+          ? "Ce code protège l'accès à l'espace propriétaire sur tous les appareils."
+          : "Entre le code à 4 chiffres pour passer en mode propriétaire.")}
+      </p>
+      <input
+        autoFocus
+        inputMode="numeric"
+        maxLength={4}
+        value={pin}
+        onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+        placeholder="••••"
+        className="w-full text-center tracking-[0.6em] text-2xl rounded-xl border px-3 py-3 mb-2 font-mono"
+        style={{ borderColor: COLORS.line }}
+      />
+      {err && <p className="text-sm mb-2" style={{ color: COLORS.departure }}>{err}</p>}
+      <button
+        onClick={submit}
+        className="w-full rounded-xl py-3 font-semibold text-white mt-2"
+        style={{ background: COLORS.ink }}
+      >
+        Valider
+      </button>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   RESERVATION FORM (admin: create / edit)
+   ============================================================ */
+function ReservationForm({ initial, onSave, onDelete, onClose }) {
+  const [r, setR] = useState(
+    initial || {
+      id: uid(),
+      checkin: todayISO(),
+      checkout: addDays(todayISO(), 3),
+      guestArrivalTime: "16:00",
+      guestDepartureTime: "11:00",
+      guests: 1,
+      beds: 0,
+      towels: 0,
+      shiftStart: "",
+      shiftEnd: "",
+      pauseMinutes: 0,
+      notes: "",
+    }
+  );
+  const nights = diffNights(r.checkin, r.checkout) || 1;
+
+  const set = (k) => (v) => setR((prev) => ({ ...prev, [k]: v }));
+  const setCheckin = (v) => setR((prev) => ({ ...prev, checkin: v, checkout: addDays(v, 1) }));
+
+  return (
+    <Modal title={initial ? "Modifier la réservation" : "Nouvelle réservation"} onClose={onClose}>
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-3">
+          <DateField label="Arrivée" value={r.checkin} onChange={setCheckin} />
+          <DateField label="Départ" value={r.checkout} onChange={set("checkout")} />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Select label="Heure d'arrivée" value={r.guestArrivalTime} onChange={set("guestArrivalTime")} options={TIME_SLOTS} />
+          <Select label="Heure de départ" value={r.guestDepartureTime} onChange={set("guestDepartureTime")} options={TIME_SLOTS} />
+        </div>
+        <Pill tone="amber">{nights} nuit{nights > 1 ? "s" : ""}</Pill>
+
+        <div className="grid grid-cols-2 gap-3 pt-2">
+          <Select label="Voyageurs" value={r.guests} onChange={(v) => set("guests")(Number(v))} options={GUEST_OPTIONS} />
+          <Select label="Lits à faire" value={r.beds} onChange={(v) => set("beds")(Number(v))} options={BED_OPTIONS} />
+        </div>
+        <Select label="Serviettes" value={r.towels} onChange={(v) => set("towels")(Number(v))} options={TOWEL_OPTIONS} />
+
+        <div className="h-px my-3" style={{ background: COLORS.line }} />
+        <p className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>Créneau de ménage</p>
+        <div className="grid grid-cols-2 gap-3">
+          <Select label="Prise de poste" value={r.shiftStart} onChange={set("shiftStart")} options={TIME_SLOTS_OR_EMPTY} />
+          <Select label="Fin de service" value={r.shiftEnd} onChange={set("shiftEnd")} options={TIME_SLOTS_OR_EMPTY} />
+        </div>
+        <Select label="Pause" value={r.pauseMinutes} onChange={(v) => set("pauseMinutes")(Number(v))} options={PAUSE_OPTIONS} suffix=" min" />
+
+        <label className="block pt-1">
+          <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Instructions pour la femme de ménage</span>
+          <textarea
+            value={r.notes}
+            onChange={(e) => set("notes")(e.target.value)}
+            rows={3}
+            placeholder="Ex : code boîte à clés 4821, penser aux draps du canapé…"
+            className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white"
+            style={{ borderColor: COLORS.line, color: COLORS.ink }}
+          />
+        </label>
+
+        <div className="flex gap-2 pt-3">
+          {initial && (
+            <button
+              onClick={() => onDelete(r.id)}
+              className="flex items-center justify-center gap-1.5 rounded-xl px-4 py-3 font-semibold"
+              style={{ background: COLORS.departureSoft, color: COLORS.departure }}
+            >
+              <Trash2 size={16} /> Supprimer
+            </button>
+          )}
+          <button
+            onClick={() => onSave(r)}
+            className="flex-1 rounded-xl py-3 font-semibold text-white"
+            style={{ background: COLORS.ink }}
+          >
+            Enregistrer
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   RESERVATION CARD BODY (shared content, used standalone and inline in day view)
+   ============================================================ */
+function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Créneau de ménage" }) {
+  const [start, setStart] = useState(r.shiftStart);
+  const [end, setEnd] = useState(r.shiftEnd);
+  const [pause, setPause] = useState(r.pauseMinutes);
+  const hours = shiftHours(start, end, pause);
+  const [saved, setSaved] = useState(false);
+
+  return (
+    <div className="space-y-3">
+      <p className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>{title}</p>
+      <div className={compact ? "space-y-2" : "grid grid-cols-2 gap-3"}>
+        <Select label="Prise de poste" value={start} onChange={(v) => { setStart(v); setSaved(false); }} options={TIME_SLOTS_OR_EMPTY} />
+        <Select label="Fin de service" value={end} onChange={(v) => { setEnd(v); setSaved(false); }} options={TIME_SLOTS_OR_EMPTY} />
+      </div>
+      <Select label="Pause" value={pause} onChange={(v) => { setPause(Number(v)); setSaved(false); }} options={PAUSE_OPTIONS} suffix=" min" />
+      {start && end ? (
+        <Pill tone="amber">{hours.toFixed(1)} h travaillées sur ce créneau</Pill>
+      ) : (
+        <Pill>Horaires non renseignés</Pill>
+      )}
+      {role === "employee" && (
+        <button
+          onClick={() => { onUpdateShift(r.id, { shiftStart: start, shiftEnd: end, pauseMinutes: pause }); setSaved(true); }}
+          className="w-full rounded-xl py-3 font-semibold text-white"
+          style={{ background: COLORS.ink }}
+        >
+          {saved ? "Enregistré ✓" : "Enregistrer mes horaires"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, typeLabel, showShift = true }) {
+  const nights = diffNights(r.checkin, r.checkout) || 1;
+  const statGridCols = compact ? "grid-cols-2" : "grid-cols-4";
+  const statPad = compact ? "p-1.5" : "p-2";
+  const statIcon = compact ? 13 : 15;
+  const statNumClass = compact ? "font-semibold text-xs" : "font-semibold text-sm";
+  const statNumClassStrong = compact ? "font-bold text-sm" : "font-bold text-base";
+
+  return (
+    <div className={compact ? "space-y-2" : "space-y-3"}>
+      {typeLabel && (
+        <Pill tone={typeLabel === "Arrivée" ? "arrival" : "departure"}>{typeLabel}</Pill>
+      )}
+
+      {compact ? (
+        typeLabel === "Départ" ? (
+          <div>
+            <p className="text-xs font-semibold" style={{ color: COLORS.departure }}>DÉPART</p>
+            <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateLong(r.checkout)}</p>
+            {r.guestDepartureTime && <p className="text-xs" style={{ color: COLORS.inkSoft }}>avant {r.guestDepartureTime}</p>}
+          </div>
+        ) : (
+          <div>
+            <p className="text-xs font-semibold" style={{ color: COLORS.arrival }}>ARRIVÉE</p>
+            <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateLong(r.checkin)}</p>
+            {r.guestArrivalTime && <p className="text-xs" style={{ color: COLORS.inkSoft }}>à partir de {r.guestArrivalTime}</p>}
+          </div>
+        )
+      ) : (
+        <div className="flex items-center justify-between rounded-2xl p-3" style={{ background: COLORS.canvas }}>
+          <div>
+            <p className="text-xs font-semibold" style={{ color: COLORS.arrival }}>ARRIVÉE</p>
+            <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateLong(r.checkin)}</p>
+            {r.guestArrivalTime && <p className="text-xs mt-0.5" style={{ color: COLORS.inkSoft }}>à partir de {r.guestArrivalTime}</p>}
+          </div>
+          <div className="text-right">
+            <p className="text-xs font-semibold" style={{ color: COLORS.departure }}>DÉPART</p>
+            <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateLong(r.checkout)}</p>
+            {r.guestDepartureTime && <p className="text-xs mt-0.5" style={{ color: COLORS.inkSoft }}>avant {r.guestDepartureTime}</p>}
+          </div>
+        </div>
+      )}
+
+      <div className={`grid ${statGridCols} gap-2 text-center`}>
+        <div className={`rounded-xl ${statPad}`} style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+          <Moon size={statIcon} className="mx-auto mb-1" color={COLORS.inkSoft} />
+          <p className={statNumClass} style={{ color: COLORS.ink }}>{nights}</p>
+          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>nuits</p>
+        </div>
+        <div className={`rounded-xl ${statPad}`} style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+          <Users size={statIcon} className="mx-auto mb-1" color={COLORS.inkSoft} />
+          <p className={statNumClass} style={{ color: COLORS.ink }}>{r.guests}</p>
+          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>voyageurs</p>
+        </div>
+        <div className={`rounded-xl ${statPad}`} style={{ background: r.beds > 0 ? COLORS.departureSoft : COLORS.surface, border: `1px solid ${r.beds > 0 ? COLORS.departure : COLORS.line}` }}>
+          <BedDouble size={statIcon} className="mx-auto mb-1" color={r.beds > 0 ? COLORS.departure : COLORS.inkSoft} />
+          <p className={statNumClassStrong} style={{ color: r.beds > 0 ? COLORS.departure : COLORS.ink }}>{r.beds}</p>
+          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>lits</p>
+        </div>
+        <div className={`rounded-xl ${statPad}`} style={{ background: r.towels > 0 ? COLORS.departureSoft : COLORS.surface, border: `1px solid ${r.towels > 0 ? COLORS.departure : COLORS.line}` }}>
+          <Bath size={statIcon} className="mx-auto mb-1" color={r.towels > 0 ? COLORS.departure : COLORS.inkSoft} />
+          <p className={statNumClassStrong} style={{ color: r.towels > 0 ? COLORS.departure : COLORS.ink }}>{r.towels}</p>
+          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>serviettes</p>
+        </div>
+      </div>
+
+      {r.notes && (
+        <div className={`rounded-xl ${compact ? "p-2" : "p-3"}`} style={{ background: COLORS.amberSoft }}>
+          <p className="text-xs font-semibold mb-1" style={{ color: COLORS.amber }}>Instructions</p>
+          <p className={compact ? "text-xs" : "text-sm"} style={{ color: COLORS.ink }}>{r.notes}</p>
+        </div>
+      )}
+
+      {showShift && (
+        <>
+          <div className="h-px" style={{ background: COLORS.line }} />
+          <ShiftEditor r={r} role={role} onUpdateShift={onUpdateShift} compact={compact} />
+        </>
+      )}
+
+      {role === "admin" && (
+        <div className={compact ? "pt-1" : "flex gap-2 pt-2"}>
+          <button
+            onClick={() => onEdit(r)}
+            className={compact ? "w-full flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold text-white" : "flex-1 flex items-center justify-center gap-1.5 rounded-xl py-3 font-semibold text-white"}
+            style={{ background: COLORS.ink }}
+          >
+            <Pencil size={compact ? 13 : 15} /> Modifier tout
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   RESERVATION DETAIL (standalone modal, used from Prestations tab)
+   ============================================================ */
+function ReservationDetail({ r, role, onClose, onEdit, onUpdateShift }) {
+  return (
+    <Modal title="Détail du séjour" onClose={onClose}>
+      <ReservationCardBody r={r} role={role} onUpdateShift={onUpdateShift} onEdit={onEdit} />
+    </Modal>
+  );
+}
+
+/* ============================================================
+   PLANNING TAB
+   ============================================================ */
+function PlanningTab({ reservations, observationDates, role, onDayClick, onAddClick }) {
+  const [cursor, setCursor] = useState(() => {
+    const d = new Date();
+    return { y: d.getFullYear(), m: d.getMonth() };
+  });
+
+  const dayInfo = useMemo(() => {
+    const map = {};
+    for (const r of reservations) {
+      map[r.checkin] = map[r.checkin] || { arr: [], dep: [] };
+      map[r.checkin].arr.push(r);
+      map[r.checkout] = map[r.checkout] || { arr: [], dep: [] };
+      map[r.checkout].dep.push(r);
+    }
+    return map;
+  }, [reservations]);
+
+  const occupiedDays = useMemo(() => {
+    const set = new Set();
+    for (const r of reservations) {
+      let d = addDays(r.checkin, 1);
+      while (d < r.checkout) {
+        set.add(d);
+        d = addDays(d, 1);
+      }
+    }
+    return set;
+  }, [reservations]);
+
+  const firstOfMonth = new Date(cursor.y, cursor.m, 1);
+  const startOffset = (firstOfMonth.getDay() + 6) % 7; // lundi = 0
+  const daysInMonth = new Date(cursor.y, cursor.m + 1, 0).getDate();
+  const cells = [];
+  for (let i = 0; i < startOffset; i++) cells.push(null);
+  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+
+  const changeMonth = (delta) => {
+    let m = cursor.m + delta, y = cursor.y;
+    if (m < 0) { m = 11; y -= 1; }
+    if (m > 11) { m = 0; y += 1; }
+    setCursor({ y, m });
+  };
+
+  return (
+    <div className="px-4 pb-6">
+      <div className="flex items-center justify-between py-4">
+        <button onClick={() => changeMonth(-1)} className="p-2 rounded-full" style={{ background: COLORS.surface }}>
+          <ChevronLeft size={20} color={COLORS.ink} />
+        </button>
+        <h2 className="text-xl font-semibold" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>
+          {MOIS[cursor.m]} {cursor.y}
+        </h2>
+        <button onClick={() => changeMonth(1)} className="p-2 rounded-full" style={{ background: COLORS.surface }}>
+          <ChevronRight size={20} color={COLORS.ink} />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-7 gap-1.5 mb-2">
+        {JOURS_COURTS.map((j, i) => (
+          <div key={i} className="text-center text-xs font-semibold" style={{ color: COLORS.inkSoft }}>{j}</div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-7 gap-1.5">
+        {cells.map((d, i) => {
+          if (d === null) return <div key={i} />;
+          const iso = `${cursor.y}-${pad(cursor.m + 1)}-${pad(d)}`;
+          const info = dayInfo[iso];
+          const hasArr = info && info.arr.length > 0;
+          const hasDep = info && info.dep.length > 0;
+          const isOccupied = occupiedDays.has(iso);
+          const isToday = iso === todayISO();
+          const hasObservation = observationDates && observationDates.has(iso);
+          let style = { background: COLORS.surface, color: COLORS.ink, border: `1px solid ${COLORS.line}` };
+          if (hasArr && hasDep) {
+            style = { background: `linear-gradient(135deg, ${COLORS.departureSoft} 49%, ${COLORS.line} 49%, ${COLORS.line} 51%, ${COLORS.arrivalSoft} 51%)`, color: COLORS.ink, border: `1px solid ${COLORS.line}` };
+          } else if (hasArr) {
+            style = { background: COLORS.arrivalSoft, color: COLORS.arrival, border: `1px solid ${COLORS.arrival}33` };
+          } else if (hasDep) {
+            style = { background: COLORS.departureSoft, color: COLORS.departure, border: `1px solid ${COLORS.departure}33` };
+          } else if (isOccupied) {
+            style = { background: COLORS.occupied, color: COLORS.occupiedText, border: `1px solid ${COLORS.line}` };
+          }
+          return (
+            <button
+              key={i}
+              onClick={() => onDayClick(iso, info)}
+              className="aspect-square rounded-xl flex flex-col items-center justify-center relative text-sm font-semibold"
+              style={style}
+            >
+              {isToday && <span className="absolute top-1 w-1.5 h-1.5 rounded-full" style={{ background: COLORS.amber }} />}
+              {d}
+              {hasObservation && <span className="absolute bottom-1 w-1.5 h-1.5 rounded-full" style={{ background: COLORS.ink }} />}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex items-center gap-4 mt-5 flex-wrap">
+        <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: COLORS.inkSoft }}>
+          <span className="w-3 h-3 rounded-sm" style={{ background: COLORS.arrivalSoft, border: `1px solid ${COLORS.arrival}` }} /> Arrivée
+        </div>
+        <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: COLORS.inkSoft }}>
+          <span className="w-3 h-3 rounded-sm" style={{ background: COLORS.departureSoft, border: `1px solid ${COLORS.departure}` }} /> Départ
+        </div>
+        <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: COLORS.inkSoft }}>
+          <span className="w-3 h-3 rounded-sm" style={{ background: `linear-gradient(135deg, ${COLORS.departureSoft} 50%, ${COLORS.arrivalSoft} 50%)` }} /> Départ + arrivée
+        </div>
+        <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: COLORS.inkSoft }}>
+          <span className="w-3 h-3 rounded-sm" style={{ background: COLORS.occupied, border: `1px solid ${COLORS.line}` }} /> Logement occupé
+        </div>
+        <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: COLORS.inkSoft }}>
+          <span className="w-1.5 h-1.5 rounded-full" style={{ background: COLORS.ink }} /> Observation notée
+        </div>
+      </div>
+
+      {role === "admin" && (
+        <button
+          onClick={onAddClick}
+          className="fixed bottom-24 right-5 rounded-full p-4 shadow-lg text-white flex items-center gap-2"
+          style={{ background: COLORS.ink }}
+        >
+          <Plus size={22} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   PRESTATIONS TAB
+   ============================================================ */
+function PrestationsTab({ reservations, onOpen }) {
+  const events = useMemo(() => {
+    const list = [];
+    for (const r of reservations) {
+      list.push({ type: "arr", date: r.checkin, r });
+      list.push({ type: "dep", date: r.checkout, r });
+    }
+    return list.sort((a, b) => a.date.localeCompare(b.date));
+  }, [reservations]);
+
+  if (events.length === 0) {
+    return (
+      <div className="px-4 pt-10 text-center">
+        <Sparkles size={28} className="mx-auto mb-3" color={COLORS.inkSoft} />
+        <p style={{ color: COLORS.inkSoft }}>Aucune prestation pour l'instant. Ajoute une réservation depuis le planning.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="px-4 pb-6 pt-4 space-y-2">
+      {events.map((e, i) => (
+        <button
+          key={i}
+          onClick={() => onOpen(e.r)}
+          className="w-full flex items-center gap-3 rounded-2xl p-3 text-left"
+          style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}
+        >
+          <div
+            className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+            style={{ background: e.type === "arr" ? COLORS.arrivalSoft : COLORS.departureSoft }}
+          >
+            {e.type === "arr"
+              ? <span style={{ color: COLORS.arrival }} className="text-lg">↓</span>
+              : <span style={{ color: COLORS.departure }} className="text-lg">↑</span>}
+          </div>
+          <div className="flex-1">
+            <p className="font-semibold" style={{ color: COLORS.ink }}>
+              {e.type === "arr" ? "Arrivée" : "Départ"} · {fmtDateShort(e.date)}
+            </p>
+            <p className="text-xs" style={{ color: COLORS.inkSoft }}>
+              {e.r.guests} pers · {e.r.beds} lits · {e.r.towels} serviettes
+            </p>
+          </div>
+          <Pill tone={e.type === "arr" ? "arrival" : "departure"}>{fmtDateLong(e.date).split(" ")[0]}</Pill>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/* ============================================================
+   HEURES TAB
+   ============================================================ */
+function HeuresTab({ reservations, quota, role, onSetQuota }) {
+  const [cursor, setCursor] = useState(() => {
+    const d = new Date();
+    return { y: d.getFullYear(), m: d.getMonth() };
+  });
+  const monthKey = `${cursor.y}-${pad(cursor.m + 1)}`;
+
+  const shifts = useMemo(
+    () => reservations.filter((r) => r.checkout.startsWith(monthKey)),
+    [reservations, monthKey]
+  );
+  const total = shifts.reduce((s, r) => s + shiftHours(r.shiftStart, r.shiftEnd, r.pauseMinutes), 0);
+  const pct = quota > 0 ? Math.min(100, (total / quota) * 100) : 0;
+
+  const changeMonth = (delta) => {
+    let m = cursor.m + delta, y = cursor.y;
+    if (m < 0) { m = 11; y -= 1; }
+    if (m > 11) { m = 0; y += 1; }
+    setCursor({ y, m });
+  };
+
+  return (
+    <div className="px-4 pb-6 pt-4">
+      <div className="flex items-center justify-between mb-4">
+        <button onClick={() => changeMonth(-1)} className="p-2 rounded-full" style={{ background: COLORS.surface }}>
+          <ChevronLeft size={20} color={COLORS.ink} />
+        </button>
+        <h2 className="text-lg font-semibold" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>
+          {MOIS[cursor.m]} {cursor.y}
+        </h2>
+        <button onClick={() => changeMonth(1)} className="p-2 rounded-full" style={{ background: COLORS.surface }}>
+          <ChevronRight size={20} color={COLORS.ink} />
+        </button>
+      </div>
+
+      <div className="rounded-2xl p-5 mb-5" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+        <div className="flex items-end justify-between mb-2">
+          <p className="text-3xl font-semibold" style={{ fontFamily: "IBM Plex Mono, monospace", color: COLORS.ink }}>
+            {total.toFixed(1)}h
+          </p>
+          <p className="text-sm" style={{ color: COLORS.inkSoft }}>quota {quota}h</p>
+        </div>
+        <div className="w-full h-2.5 rounded-full overflow-hidden" style={{ background: COLORS.canvas }}>
+          <div className="h-full rounded-full" style={{ width: `${pct}%`, background: pct >= 100 ? COLORS.departure : COLORS.amber }} />
+        </div>
+        {role === "admin" && (
+          <div className="mt-4">
+            <Select
+              label="Modifier le quota mensuel"
+              value={quota}
+              onChange={(v) => onSetQuota(Number(v))}
+              options={range(0, 40).map((n) => n * 5)}
+              suffix="h"
+            />
+          </div>
+        )}
+      </div>
+
+      <p className="text-xs font-semibold mb-2" style={{ color: COLORS.inkSoft }}>Détail des créneaux</p>
+      <div className="space-y-2">
+        {shifts.length === 0 && <p className="text-sm" style={{ color: COLORS.inkSoft }}>Aucun créneau ce mois-ci.</p>}
+        {shifts.map((r) => (
+          <div key={r.id} className="flex items-center justify-between rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+            <div>
+              <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{fmtDateShort(r.checkout)}</p>
+              <p className="text-xs" style={{ color: COLORS.inkSoft }}>{r.shiftStart || "non renseigné"} → {r.shiftEnd || "non renseigné"} (pause {r.pauseMinutes}min)</p>
+            </div>
+            <Pill tone="amber">{shiftHours(r.shiftStart, r.shiftEnd, r.pauseMinutes).toFixed(1)}h</Pill>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   INDISPONIBILITÉ TAB
+   ============================================================ */
+function IndisponibiliteTab({ items, onAdd, onDelete, currentPseudo }) {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ start: todayISO(), end: todayISO(), reason: "", hours: "" });
+
+  const sorted = [...items].sort((a, b) => a.start.localeCompare(b.start));
+
+  const submit = () => {
+    onAdd({ id: uid(), by: currentPseudo || "", ...form });
+    setForm({ start: todayISO(), end: todayISO(), reason: "", hours: "" });
+    setOpen(false);
+  };
+
+  return (
+    <div className="px-4 pb-6 pt-4">
+      <button
+        onClick={() => setOpen(true)}
+        className="w-full flex items-center justify-center gap-2 rounded-xl py-3 font-semibold text-white mb-4"
+        style={{ background: COLORS.ink }}
+      >
+        <Plus size={18} /> Déclarer une indisponibilité
+      </button>
+
+      {sorted.length === 0 && <p className="text-sm text-center pt-6" style={{ color: COLORS.inkSoft }}>Aucune indisponibilité déclarée.</p>}
+
+      <div className="space-y-2">
+        {sorted.map((it) => (
+          <div key={it.id} className="rounded-xl p-3 flex items-start justify-between" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+            <div>
+              <div className="flex items-center gap-2">
+                <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>
+                  {fmtDateShort(it.start)}{it.start !== it.end ? ` → ${fmtDateShort(it.end)}` : ""}
+                </p>
+                {it.by && <Pill tone="amber">{it.by}</Pill>}
+              </div>
+              {it.hours && <p className="text-xs" style={{ color: COLORS.inkSoft }}>Heures : {it.hours}</p>}
+              {it.reason && <p className="text-xs mt-0.5" style={{ color: COLORS.inkSoft }}>{it.reason}</p>}
+            </div>
+            <button onClick={() => onDelete(it.id)} className="p-1.5 rounded-full" style={{ background: COLORS.departureSoft }}>
+              <Trash2 size={14} color={COLORS.departure} />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {open && (
+        <Modal title="Nouvelle indisponibilité" onClose={() => setOpen(false)}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <DateField label="Du" value={form.start} onChange={(v) => setForm((f) => ({ ...f, start: v }))} />
+              <DateField label="Au" value={form.end} onChange={(v) => setForm((f) => ({ ...f, end: v }))} />
+            </div>
+            <label className="block">
+              <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Heures concernées (optionnel)</span>
+              <input
+                value={form.hours}
+                onChange={(e) => setForm((f) => ({ ...f, hours: e.target.value }))}
+                placeholder="Ex : 14h-18h"
+                className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white"
+                style={{ borderColor: COLORS.line }}
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Raison (optionnel)</span>
+              <textarea
+                value={form.reason}
+                onChange={(e) => setForm((f) => ({ ...f, reason: e.target.value }))}
+                rows={3}
+                className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white"
+                style={{ borderColor: COLORS.line }}
+              />
+            </label>
+            <button onClick={submit} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
+              Enregistrer
+            </button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   DIVERS TAB (liste de courses)
+   ============================================================ */
+function DiversTab({ items, onAdd, onToggle, onDelete }) {
+  const [text, setText] = useState("");
+  const submit = () => {
+    if (!text.trim()) return;
+    onAdd({ id: uid(), text: text.trim(), done: false });
+    setText("");
+  };
+  const todo = items.filter((i) => !i.done);
+  const done = items.filter((i) => i.done);
+
+  return (
+    <div className="px-4 pb-6 pt-4">
+      <div className="flex gap-2 mb-4">
+        <input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && submit()}
+          placeholder="Ajouter un article…"
+          className="flex-1 rounded-xl border px-3 py-2.5 text-[15px] bg-white"
+          style={{ borderColor: COLORS.line }}
+        />
+        <button onClick={submit} className="rounded-xl px-4 text-white font-semibold" style={{ background: COLORS.ink }}>
+          <Plus size={18} />
+        </button>
+      </div>
+
+      {items.length === 0 && <p className="text-sm text-center pt-6" style={{ color: COLORS.inkSoft }}>Liste vide. Ajoute ce qu'il manque !</p>}
+
+      <div className="space-y-1.5">
+        {todo.map((it) => (
+          <div key={it.id} className="flex items-center gap-3 rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+            <button onClick={() => onToggle(it.id)} className="w-5 h-5 rounded-md border-2 shrink-0" style={{ borderColor: COLORS.amber }} />
+            <p className="flex-1 text-sm" style={{ color: COLORS.ink }}>{it.text}</p>
+            <button onClick={() => onDelete(it.id)}><Trash2 size={15} color={COLORS.inkSoft} /></button>
+          </div>
+        ))}
+        {done.length > 0 && (
+          <>
+            <p className="text-xs font-semibold pt-3 pb-1" style={{ color: COLORS.inkSoft }}>Achetés</p>
+            {done.map((it) => (
+              <div key={it.id} className="flex items-center gap-3 rounded-xl p-3 opacity-60" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+                <button onClick={() => onToggle(it.id)} className="w-5 h-5 rounded-md flex items-center justify-center shrink-0" style={{ background: COLORS.amber }}>
+                  <Check size={13} color="white" />
+                </button>
+                <p className="flex-1 text-sm line-through" style={{ color: COLORS.inkSoft }}>{it.text}</p>
+                <button onClick={() => onDelete(it.id)}><Trash2 size={15} color={COLORS.inkSoft} /></button>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   IMPORT AIRBNB (iCal)
+   ============================================================ */
+function ImportIcalModal({ onClose, onImport }) {
+  const [url, setUrl] = useState("");
+  const [text, setText] = useState("");
+  const [status, setStatus] = useState(null); // { type: 'error'|'success', msg }
+  const [loading, setLoading] = useState(false);
+
+  const tryFetchUrl = async () => {
+    if (!url.trim()) return;
+    setLoading(true);
+    setStatus(null);
+    try {
+      const res = await fetch(url.trim());
+      if (!res.ok) throw new Error("bad response");
+      const body = await res.text();
+      setText(body);
+      setStatus({ type: "success", msg: "Calendrier récupéré, vérifie ci-dessous puis importe." });
+    } catch (e) {
+      setStatus({
+        type: "error",
+        msg: "Impossible de récupérer ce lien directement (Airbnb bloque souvent l'accès direct). Ouvre le lien dans ton navigateur, copie tout le contenu (Ctrl+A puis Ctrl+C) et colle-le ci-dessous.",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const pasteClipboard = async () => {
+    try {
+      const clip = await navigator.clipboard.readText();
+      setText(clip);
+    } catch {
+      setStatus({ type: "error", msg: "Le collage automatique n'est pas autorisé ici : colle manuellement le texte dans la zone ci-dessous." });
+    }
+  };
+
+  const runImport = () => {
+    if (!text.trim()) {
+      setStatus({ type: "error", msg: "Colle d'abord le contenu du calendrier (.ics)." });
+      return;
+    }
+    const result = onImport(text);
+    if (result.total === 0) {
+      setStatus({ type: "error", msg: "Aucun événement trouvé dans ce texte. Vérifie que c'est bien le contenu complet du fichier .ics." });
+    } else {
+      setStatus({
+        type: "success",
+        msg: `${result.added} réservation${result.added > 1 ? "s" : ""} ajoutée${result.added > 1 ? "s" : ""}, ${result.updated} mise${result.updated > 1 ? "s" : ""} à jour, ${result.skipped} ignorée${result.skipped > 1 ? "s" : ""} (blocages).`,
+      });
+      setText("");
+    }
+  };
+
+  return (
+    <Modal title="Importer depuis Airbnb" onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-sm" style={{ color: COLORS.inkSoft }}>
+          Sur Airbnb : Calendrier → Disponibilité → Synchronisation des calendriers → Exporter le calendrier. Copie le lien
+          en .ics, ou ouvre-le et copie tout son contenu.
+        </p>
+
+        <label className="block">
+          <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Lien du calendrier Airbnb (.ics)</span>
+          <div className="flex gap-2">
+            <input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://www.airbnb.fr/calendar/ical/..."
+              className="flex-1 rounded-xl border px-3 py-2.5 text-[14px] bg-white"
+              style={{ borderColor: COLORS.line }}
+            />
+            <button onClick={tryFetchUrl} disabled={loading} className="rounded-xl px-3 text-white" style={{ background: COLORS.ink }}>
+              <Download size={18} />
+            </button>
+          </div>
+        </label>
+
+        <div className="flex items-center gap-2">
+          <div className="flex-1 h-px" style={{ background: COLORS.line }} />
+          <span className="text-xs" style={{ color: COLORS.inkSoft }}>ou</span>
+          <div className="flex-1 h-px" style={{ background: COLORS.line }} />
+        </div>
+
+        <label className="block">
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>Coller le contenu du fichier .ics</span>
+            <button onClick={pasteClipboard} className="flex items-center gap-1 text-xs font-semibold" style={{ color: COLORS.amber }}>
+              <ClipboardPaste size={13} /> Coller
+            </button>
+          </div>
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={6}
+            placeholder="BEGIN:VCALENDAR..."
+            className="w-full rounded-xl border px-3 py-2.5 text-xs font-mono bg-white"
+            style={{ borderColor: COLORS.line }}
+          />
+        </label>
+
+        {status && (
+          <div
+            className="flex items-start gap-2 rounded-xl p-3 text-sm"
+            style={{ background: status.type === "error" ? COLORS.departureSoft : COLORS.arrivalSoft, color: status.type === "error" ? COLORS.departure : COLORS.arrival }}
+          >
+            {status.type === "error" ? <AlertCircle size={16} className="shrink-0 mt-0.5" /> : <CheckCircle2 size={16} className="shrink-0 mt-0.5" />}
+            <span>{status.msg}</span>
+          </div>
+        )}
+
+        <button onClick={runImport} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
+          Importer les réservations
+        </button>
+        <p className="text-xs text-center" style={{ color: COLORS.inkSoft }}>
+          Après l'import, pense à compléter voyageurs, lits, serviettes et horaires de ménage pour chaque séjour.
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   PROFILE CHOOSER (login screen)
+   ============================================================ */
+function ProfileChooser({ employees, onPickAdmin, onPickEmployee }) {
+  return (
+    <div className="min-h-screen flex flex-col items-center justify-center px-6" style={{ background: COLORS.canvas, fontFamily: "Inter, sans-serif" }}>
+      <p className="text-xs font-semibold tracking-wide mb-1" style={{ color: COLORS.inkSoft }}>LES CHARMES DE SAINT LÉO</p>
+      <h1 className="text-2xl font-semibold mb-8" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Qui es-tu ?</h1>
+
+      <button
+        onClick={onPickAdmin}
+        className="w-full max-w-xs flex items-center gap-3 rounded-2xl p-4 mb-6"
+        style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}
+      >
+        <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0" style={{ background: COLORS.amberSoft }}>
+          <Lock size={20} color={COLORS.amber} />
+        </div>
+        <div className="text-left">
+          <p className="font-semibold" style={{ color: COLORS.ink }}>Propriétaire</p>
+          <p className="text-xs" style={{ color: COLORS.inkSoft }}>Code d'accès requis</p>
+        </div>
+      </button>
+
+      <div className="w-full max-w-xs">
+        <p className="text-xs font-semibold mb-2" style={{ color: COLORS.inkSoft }}>Collaborateur</p>
+        {employees.length === 0 && (
+          <p className="text-sm rounded-xl p-3" style={{ background: COLORS.surface, color: COLORS.inkSoft, border: `1px solid ${COLORS.line}` }}>
+            Aucun profil n'a encore été créé. Demande au propriétaire de t'en créer un.
+          </p>
+        )}
+        <div className="space-y-2">
+          {employees.map((e) => (
+            <button
+              key={e.id}
+              onClick={() => onPickEmployee(e)}
+              className="w-full flex items-center gap-3 rounded-2xl p-4"
+              style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}
+            >
+              <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0" style={{ background: COLORS.arrivalSoft }}>
+                <Users size={20} color={COLORS.arrival} />
+              </div>
+              <p className="font-semibold" style={{ color: COLORS.ink }}>{e.pseudo}</p>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   EMPLOYEE MANAGER (admin: create/delete cleaner profiles)
+   ============================================================ */
+function EmployeeManagerModal({ employees, onAdd, onDelete, onClose }) {
+  const [pseudo, setPseudo] = useState("");
+  const [pin, setPin] = useState("");
+  const [err, setErr] = useState("");
+
+  const submit = () => {
+    if (!pseudo.trim()) { setErr("Indique un pseudo."); return; }
+    if (pin.length !== 4) { setErr("Le code doit faire 4 chiffres."); return; }
+    if (employees.some((e) => e.pseudo.toLowerCase() === pseudo.trim().toLowerCase())) {
+      setErr("Ce pseudo existe déjà."); return;
+    }
+    onAdd({ id: uid(), pseudo: pseudo.trim(), pin });
+    setPseudo(""); setPin(""); setErr("");
+  };
+
+  return (
+    <Modal title="Profils femmes de ménage" onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-sm" style={{ color: COLORS.inkSoft }}>
+          Chaque profil se connecte avec son pseudo et son code à 4 chiffres, indépendamment de ton code propriétaire.
+        </p>
+
+        {employees.length > 0 && (
+          <div className="space-y-2">
+            {employees.map((e) => (
+              <div key={e.id} className="flex items-center justify-between rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+                <div>
+                  <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{e.pseudo}</p>
+                  <p className="text-xs font-mono" style={{ color: COLORS.inkSoft }}>Code : {e.pin}</p>
+                </div>
+                <button onClick={() => onDelete(e.id)} className="p-1.5 rounded-full" style={{ background: COLORS.departureSoft }}>
+                  <Trash2 size={14} color={COLORS.departure} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="h-px" style={{ background: COLORS.line }} />
+        <p className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>Nouveau profil</p>
+        <div className="flex gap-2">
+          <input
+            value={pseudo}
+            onChange={(e) => setPseudo(e.target.value)}
+            placeholder="Pseudo (ex : Fatima)"
+            className="flex-1 rounded-xl border px-3 py-2.5 text-[15px] bg-white"
+            style={{ borderColor: COLORS.line }}
+          />
+          <input
+            value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            placeholder="Code"
+            inputMode="numeric"
+            maxLength={4}
+            className="w-24 rounded-xl border px-3 py-2.5 text-[15px] bg-white text-center font-mono"
+            style={{ borderColor: COLORS.line }}
+          />
+        </div>
+        {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
+        <button onClick={submit} className="w-full flex items-center justify-center gap-2 rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
+          <Plus size={16} /> Ajouter ce profil
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   DAY DETAIL (reservations of the day + observations)
+   ============================================================ */
+function DayDetailModal({ iso, reservations, items, observations, role, currentPseudo, onUpdateShift, onEditFull, onAddObservation, onDeleteObservation, onClose }) {
+  const [text, setText] = useState("");
+  const dayObs = observations.filter((o) => o.date === iso).sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
+  const [obsOpen, setObsOpen] = useState(dayObs.length > 0);
+
+  const depItem = items.find((it) => it.type === "dep");
+  const arrItem = items.find((it) => it.type === "arr");
+  const isTurnover = depItem && arrItem;
+  const occupying = items.length === 0 ? findOccupyingReservation(iso, reservations) : null;
+
+  const submit = () => {
+    if (!text.trim()) return;
+    onAddObservation({ id: uid(), date: iso, text: text.trim(), by: currentPseudo || "", createdAt: new Date().toISOString() });
+    setText("");
+    setObsOpen(true);
+  };
+
+  return (
+    <Modal title={fmtDateLong(iso)} onClose={onClose}>
+      <div className={isTurnover ? "space-y-3" : "space-y-4"}>
+        {occupying && (
+          <div className="rounded-2xl p-4 text-center" style={{ background: COLORS.occupied }}>
+            <p className="font-semibold" style={{ color: COLORS.occupiedText }}>Occupé</p>
+            <p className="text-sm mt-1" style={{ color: COLORS.occupiedText }}>
+              {occupying.guests} voyageur{occupying.guests > 1 ? "s" : ""} · {diffNights(occupying.checkin, occupying.checkout)} nuits
+            </p>
+          </div>
+        )}
+
+        {isTurnover && (
+          <>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-2xl p-2.5" style={{ background: COLORS.departureSoft + "55", border: `1px solid ${COLORS.departure}33` }}>
+                <ReservationCardBody r={depItem.r} role={role} onUpdateShift={onUpdateShift} onEdit={onEditFull} compact showShift={false} typeLabel="Départ" />
+              </div>
+              <div className="rounded-2xl p-2.5" style={{ background: COLORS.arrivalSoft + "55", border: `1px solid ${COLORS.arrival}33` }}>
+                <ReservationCardBody r={arrItem.r} role={role} onUpdateShift={onUpdateShift} onEdit={onEditFull} compact showShift={false} typeLabel="Arrivée" />
+              </div>
+            </div>
+            <div className="h-px" style={{ background: COLORS.line }} />
+            <ShiftEditor r={depItem.r} role={role} onUpdateShift={onUpdateShift} title="Créneau de ménage (jour de roulement)" />
+          </>
+        )}
+
+        {!isTurnover && depItem && (
+          <ReservationCardBody r={depItem.r} role={role} onUpdateShift={onUpdateShift} onEdit={onEditFull} typeLabel="Départ" />
+        )}
+        {!isTurnover && arrItem && (
+          <ReservationCardBody r={arrItem.r} role={role} onUpdateShift={onUpdateShift} onEdit={onEditFull} typeLabel="Arrivée" />
+        )}
+
+        <div className="h-px" style={{ background: COLORS.line }} />
+
+        <div>
+          <button onClick={() => setObsOpen((o) => !o)} className="w-full flex items-center justify-between">
+            <span className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>
+              Observations{dayObs.length > 0 ? ` (${dayObs.length})` : ""}
+            </span>
+            <span className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>{obsOpen ? "▾ réduire" : "▸ afficher"}</span>
+          </button>
+
+          {obsOpen && (
+            <div className="mt-2">
+              {dayObs.length === 0 && (
+                <p className="text-sm mb-2" style={{ color: COLORS.inkSoft }}>Aucune observation pour ce jour.</p>
+              )}
+              <div className="space-y-2 mb-3">
+                {dayObs.map((o) => (
+                  <div key={o.id} className="rounded-xl p-3 flex items-start justify-between" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+                    <div>
+                      <p className="text-sm" style={{ color: COLORS.ink }}>{o.text}</p>
+                      {o.by && <p className="text-xs mt-1" style={{ color: COLORS.inkSoft }}>— {o.by}</p>}
+                    </div>
+                    <button onClick={() => onDeleteObservation(o.id)} className="p-1.5 rounded-full shrink-0" style={{ background: COLORS.departureSoft }}>
+                      <Trash2 size={13} color={COLORS.departure} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <textarea
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                rows={2}
+                placeholder="Ex : deux verres cassés, poubelles non sorties…"
+                className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white mb-2"
+                style={{ borderColor: COLORS.line }}
+              />
+              <button onClick={submit} className="w-full flex items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white" style={{ background: COLORS.ink }}>
+                <Plus size={15} /> Ajouter l'observation
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================
+   APP
+   ============================================================ */
+function App() {
+  useFonts();
+
+  const [ready, setReady] = useState(false);
+  const [syncError, setSyncError] = useState(null);
+  const [identity, setIdentity] = useState(null); // null | {type:'admin'} | {type:'employee', id, pseudo}
+  const [adminPin, setAdminPin] = useState(null);
+  const [showOwnerPin, setShowOwnerPin] = useState(false);
+  const [employees, setEmployees] = useState([]);
+  const [employeeLoginTarget, setEmployeeLoginTarget] = useState(null);
+  const [showEmployeeManager, setShowEmployeeManager] = useState(false);
+
+  const [tab, setTab] = useState("planning");
+  const [reservations, setReservations] = useState([]);
+  const [unavail, setUnavail] = useState([]);
+  const [shopping, setShopping] = useState([]);
+  const [observations, setObservations] = useState([]);
+  const [quota, setQuota] = useState(20);
+
+  const [openReservation, setOpenReservation] = useState(null);
+  const [editReservation, setEditReservation] = useState(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [dayList, setDayList] = useState(null);
+  const [showImport, setShowImport] = useState(false);
+
+  useEffect(() => {
+    const handler = (e) => setSyncError(e.detail);
+    window.addEventListener("sync-error", handler);
+    return () => window.removeEventListener("sync-error", handler);
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      const [res, un, shop, settings, emps, obs] = await Promise.all([
+        loadShared("reservations", []),
+        loadShared("unavailabilities", []),
+        loadShared("shopping-list", []),
+        loadShared("settings", { quota: 20, pin: null }),
+        loadShared("employees", []),
+        loadShared("observations", []),
+      ]);
+      setReservations(res);
+      setUnavail(un);
+      setShopping(shop);
+      setQuota(settings.quota ?? 20);
+      setAdminPin(settings.pin ?? null);
+      setEmployees(emps);
+      setObservations(obs);
+      setReady(true);
+    })();
+  }, []);
+
+  const persistReservations = useCallback((next) => {
+    setReservations(next);
+    saveShared("reservations", next);
+  }, []);
+  const persistUnavail = useCallback((next) => {
+    setUnavail(next);
+    saveShared("unavailabilities", next);
+  }, []);
+  const persistShopping = useCallback((next) => {
+    setShopping(next);
+    saveShared("shopping-list", next);
+  }, []);
+  const persistQuota = useCallback((q) => {
+    setQuota(q);
+    saveShared("settings", { quota: q, pin: adminPin });
+  }, [adminPin]);
+  const persistPin = useCallback((pin) => {
+    setAdminPin(pin);
+    saveShared("settings", { quota, pin });
+  }, [quota]);
+  const persistEmployees = useCallback((next) => {
+    setEmployees(next);
+    saveShared("employees", next);
+  }, []);
+  const persistObservations = useCallback((next) => {
+    setObservations(next);
+    saveShared("observations", next);
+  }, []);
+
+  const role = identity ? (identity.type === "admin" ? "admin" : "employee") : null;
+
+  const changeProfile = () => {
+    setIdentity(null);
+  };
+
+  const handleOwnerPinSuccess = (pin) => {
+    if (!adminPin) persistPin(pin);
+    const next = { type: "admin" };
+    setIdentity(next);
+    setShowOwnerPin(false);
+  };
+
+  const handleEmployeeLoginSuccess = () => {
+    const next = { type: "employee", id: employeeLoginTarget.id, pseudo: employeeLoginTarget.pseudo };
+    setIdentity(next);
+    setEmployeeLoginTarget(null);
+  };
+
+  const saveReservation = (r) => {
+    const exists = reservations.some((x) => x.id === r.id);
+    const next = exists ? reservations.map((x) => (x.id === r.id ? r : x)) : [...reservations, r];
+    persistReservations(next);
+    setEditReservation(null);
+    setShowAddForm(false);
+    setOpenReservation(null);
+  };
+  const deleteReservation = (id) => {
+    persistReservations(reservations.filter((x) => x.id !== id));
+    setEditReservation(null);
+    setOpenReservation(null);
+  };
+  const applyShiftUpdate = (id, patch) => {
+    persistReservations(reservations.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+  };
+  const updateShiftAndClose = (id, patch) => {
+    applyShiftUpdate(id, patch);
+    setOpenReservation(null);
+  };
+
+  const handleIcalImport = (icsText) => {
+    const result = mergeICSReservations(icsText, reservations);
+    persistReservations(result.next);
+    return result;
+  };
+
+  const tabs = [
+    { id: "planning", label: "Planning", icon: CalendarDays },
+    { id: "prestations", label: "Prestations", icon: ListChecks },
+    { id: "heures", label: "Heures", icon: Clock },
+    { id: "indispo", label: "Indispo", icon: CalendarOff },
+    { id: "divers", label: "Divers", icon: ShoppingCart },
+  ];
+
+  if (!ready) {
+    return (
+      <div className="min-h-screen flex items-center justify-center" style={{ background: COLORS.canvas }}>
+        <p style={{ color: COLORS.inkSoft }}>Chargement…</p>
+      </div>
+    );
+  }
+
+  if (!identity) {
+    return (
+      <>
+        <ProfileChooser
+          employees={employees}
+          onPickAdmin={() => setShowOwnerPin(true)}
+          onPickEmployee={(e) => setEmployeeLoginTarget(e)}
+        />
+        {showOwnerPin && (
+          <PinModal
+            expectedPin={adminPin}
+            allowSetup
+            onClose={() => setShowOwnerPin(false)}
+            onSuccess={handleOwnerPinSuccess}
+          />
+        )}
+        {employeeLoginTarget && (
+          <PinModal
+            expectedPin={employeeLoginTarget.pin}
+            title={`Code de ${employeeLoginTarget.pseudo}`}
+            subtitle="Entre ton code à 4 chiffres."
+            onClose={() => setEmployeeLoginTarget(null)}
+            onSuccess={handleEmployeeLoginSuccess}
+          />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col" style={{ background: COLORS.canvas, fontFamily: "Inter, sans-serif" }}>
+      <header className="flex items-center justify-between px-4 pt-5 pb-3">
+        <div>
+          <p className="text-xs font-semibold tracking-wide" style={{ color: COLORS.inkSoft }}>LES CHARMES DE SAINT LÉO</p>
+          <h1 className="text-2xl font-semibold" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>
+            {role === "admin" ? "Espace propriétaire" : `Espace ménage · ${identity.pseudo}`}
+          </h1>
+        </div>
+        {role === "admin" ? (
+          <div className="flex items-center gap-2">
+            <button onClick={() => setShowEmployeeManager(true)} className="p-2.5 rounded-full" style={{ background: COLORS.surface }} title="Gérer les profils">
+              <Users size={18} color={COLORS.ink} />
+            </button>
+            <button onClick={() => setShowImport(true)} className="p-2.5 rounded-full" style={{ background: COLORS.surface }} title="Importer depuis Airbnb">
+              <Download size={18} color={COLORS.ink} />
+            </button>
+            <button onClick={changeProfile} className="p-2.5 rounded-full" style={{ background: COLORS.surface }}>
+              <LogOut size={18} color={COLORS.ink} />
+            </button>
+          </div>
+        ) : (
+          <button onClick={changeProfile} className="p-2.5 rounded-full" style={{ background: COLORS.surface }}>
+            <LogOut size={18} color={COLORS.ink} />
+          </button>
+        )}
+      </header>
+
+      {syncError && (
+        <div className="mx-4 mb-2 rounded-xl p-3 flex items-start justify-between gap-2" style={{ background: COLORS.departureSoft }}>
+          <p className="text-xs" style={{ color: COLORS.departure }}>
+            <strong>Erreur de synchronisation</strong> ({syncError.context}) : {syncError.message}
+          </p>
+          <button onClick={() => setSyncError(null)} className="shrink-0">
+            <X size={14} color={COLORS.departure} />
+          </button>
+        </div>
+      )}
+
+      <main className="flex-1 overflow-y-auto pb-4">
+        {tab === "planning" && (
+          <PlanningTab
+            reservations={reservations}
+            observationDates={new Set(observations.map((o) => o.date))}
+            role={role}
+            onAddClick={() => setShowAddForm(true)}
+            onDayClick={(iso, info) => {
+              const items = info
+                ? [...(info.arr || []).map((r) => ({ type: "arr", r })), ...(info.dep || []).map((r) => ({ type: "dep", r }))]
+                : [];
+              setDayList({ iso, items });
+            }}
+          />
+        )}
+        {tab === "prestations" && <PrestationsTab reservations={reservations} onOpen={setOpenReservation} />}
+        {tab === "heures" && <HeuresTab reservations={reservations} quota={quota} role={role} onSetQuota={persistQuota} />}
+        {tab === "indispo" && (
+          <IndisponibiliteTab
+            items={unavail}
+            currentPseudo={identity.type === "employee" ? identity.pseudo : ""}
+            onAdd={(it) => persistUnavail([...unavail, it])}
+            onDelete={(id) => persistUnavail(unavail.filter((x) => x.id !== id))}
+          />
+        )}
+        {tab === "divers" && (
+          <DiversTab
+            items={shopping}
+            onAdd={(it) => persistShopping([...shopping, it])}
+            onToggle={(id) => persistShopping(shopping.map((x) => (x.id === id ? { ...x, done: !x.done } : x)))}
+            onDelete={(id) => persistShopping(shopping.filter((x) => x.id !== id))}
+          />
+        )}
+      </main>
+
+      <nav className="flex border-t bg-white" style={{ borderColor: COLORS.line }}>
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className="flex-1 flex flex-col items-center gap-1 py-2.5"
+              style={{ color: active ? COLORS.amber : COLORS.inkSoft }}
+            >
+              <Icon size={20} />
+              <span className="text-[10px] font-semibold">{t.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {showEmployeeManager && role === "admin" && (
+        <EmployeeManagerModal
+          employees={employees}
+          onAdd={(e) => persistEmployees([...employees, e])}
+          onDelete={(id) => persistEmployees(employees.filter((x) => x.id !== id))}
+          onClose={() => setShowEmployeeManager(false)}
+        />
+      )}
+
+      {openReservation && (
+        <ReservationDetail
+          r={openReservation}
+          role={role}
+          onClose={() => setOpenReservation(null)}
+          onEdit={(r) => { setEditReservation(r); setOpenReservation(null); }}
+          onUpdateShift={updateShiftAndClose}
+        />
+      )}
+
+      {(showAddForm || editReservation) && role === "admin" && (
+        <ReservationForm
+          initial={editReservation}
+          onSave={saveReservation}
+          onDelete={deleteReservation}
+          onClose={() => { setShowAddForm(false); setEditReservation(null); }}
+        />
+      )}
+
+      {showImport && role === "admin" && (
+        <ImportIcalModal onClose={() => setShowImport(false)} onImport={handleIcalImport} />
+      )}
+
+      {dayList && (
+        <DayDetailModal
+          iso={dayList.iso}
+          reservations={reservations}
+          items={dayList.items}
+          observations={observations}
+          role={role}
+          currentPseudo={identity.type === "employee" ? identity.pseudo : identity.type === "admin" ? "Propriétaire" : ""}
+          onUpdateShift={applyShiftUpdate}
+          onEditFull={(r) => { setDayList(null); setEditReservation(r); }}
+          onAddObservation={(o) => persistObservations([...observations, o])}
+          onDeleteObservation={(id) => persistObservations(observations.filter((x) => x.id !== id))}
+          onClose={() => setDayList(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(React.createElement(App));
+</script>
+</body>
+</html>
