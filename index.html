@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-28-00-05";
+const APP_VERSION = "2026-12-28-00-20";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -1411,6 +1411,11 @@ function EmployeeManagerModal({ employees, onAdd, onDelete, onClose }) {
                 <div>
                   <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{e.pseudo}</p>
                   <p className="text-xs font-mono" style={{ color: COLORS.inkSoft }}>Code : {e.pin}</p>
+                  <p className="text-xs" style={{ color: COLORS.inkSoft }}>
+                    Dernière connexion : {e.lastLogin
+                      ? new Date(e.lastLogin).toLocaleString("fr-FR", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+                      : "jamais"}
+                  </p>
                 </div>
                 <button onClick={() => onDelete(e.id)} className="p-1.5 rounded-full" style={{ background: COLORS.departureSoft }}>
                   <Trash2 size={14} color={COLORS.departure} />
@@ -1686,7 +1691,15 @@ function App() {
   const handleEmployeeLoginSuccess = () => {
     const next = { type: "employee", id: employeeLoginTarget.id, pseudo: employeeLoginTarget.pseudo };
     setIdentity(next);
+    const targetId = employeeLoginTarget.id;
     setEmployeeLoginTarget(null);
+    // Enregistre la date/heure de connexion (en relisant la liste pour ne pas écraser les autres)
+    (async () => {
+      try {
+        const fresh = await loadShared("employees", employees);
+        persistEmployees(fresh.map((x) => (x.id === targetId ? { ...x, lastLogin: new Date().toISOString() } : x)));
+      } catch (err) {}
+    })();
   };
 
   const saveReservation = (r) => {
