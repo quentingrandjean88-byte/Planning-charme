@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-27-22-05";
+const APP_VERSION = "2026-12-27-22-08";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -823,9 +823,9 @@ function PlanningTab({ reservations, observationDates, role, onDayClick, onAddCl
           const isOccupied = occupiedDays.has(iso);
           const isToday = iso === todayISO();
           const hasObservation = observationDates && observationDates.has(iso);
-          const dayReservations = info ? [...info.arr, ...info.dep] : [];
-          const bedsTotal = dayReservations.reduce((s, r) => s + (r.bedsSingle || 0) + (r.bedsDouble || 0), 0);
-          const towelsTotal = dayReservations.reduce((s, r) => s + (r.towels || 0), 0);
+          const arrivingReservations = info ? info.arr : [];
+          const bedsTotal = arrivingReservations.reduce((s, r) => s + (r.bedsSingle || 0) + (r.bedsDouble || 0), 0);
+          const towelsTotal = arrivingReservations.reduce((s, r) => s + (r.towels || 0), 0);
           let style = { background: COLORS.surface, color: COLORS.ink, border: `1px solid ${COLORS.line}` };
           if (hasArr && hasDep) {
             style = { background: `linear-gradient(135deg, ${COLORS.departureSoft} 49%, ${COLORS.line} 49%, ${COLORS.line} 51%, ${COLORS.arrivalSoft} 51%)`, color: COLORS.ink, border: `1px solid ${COLORS.line}` };
