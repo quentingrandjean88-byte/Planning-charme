@@ -1143,31 +1143,53 @@ function DiversTab({ items, onAdd, onToggle, onDelete }) {
 /* ============================================================
    IMPORT AIRBNB (iCal)
    ============================================================ */
-function ImportIcalModal({ onClose, onImport }) {
-  const [url, setUrl] = useState("");
+function ImportIcalModal({ onClose, onImport, savedUrl, onSaveUrl }) {
+  const [url, setUrl] = useState(savedUrl || "");
   const [text, setText] = useState("");
   const [status, setStatus] = useState(null); // { type: 'error'|'success', msg }
   const [loading, setLoading] = useState(false);
 
-  const tryFetchUrl = async () => {
-    if (!url.trim()) return;
+  const PROXIES = [
+    (u) => u, // direct, in case Airbnb ever allows it
+    (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
+    (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
+  ];
+
+  const tryFetchUrl = async (autorun) => {
+    const target = (url || "").trim();
+    if (!target) return;
     setLoading(true);
     setStatus(null);
-    try {
-      const res = await fetch(url.trim());
-      if (!res.ok) throw new Error("bad response");
-      const body = await res.text();
-      setText(body);
-      setStatus({ type: "success", msg: "Calendrier récupéré, vérifie ci-dessous puis importe." });
-    } catch (e) {
-      setStatus({
-        type: "error",
-        msg: "Impossible de récupérer ce lien directement (Airbnb bloque souvent l'accès direct). Ouvre le lien dans ton navigateur, copie tout le contenu (Ctrl+A puis Ctrl+C) et colle-le ci-dessous.",
-      });
-    } finally {
-      setLoading(false);
+    let lastErr = null;
+    for (const build of PROXIES) {
+      try {
+        const res = await fetch(build(target));
+        if (!res.ok) throw new Error("bad response");
+        const body = await res.text();
+        if (!/BEGIN:VCALENDAR/i.test(body)) throw new Error("not an ics file");
+        setText(body);
+        if (onSaveUrl && target !== savedUrl) onSaveUrl(target);
+        setStatus({ type: "success", msg: autorun ? "Calendrier récupéré automatiquement, vérifie ci-dessous puis importe." : "Calendrier récupéré, vérifie ci-dessous puis importe." });
+        setLoading(false);
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
     }
+    setLoading(false);
+    setStatus({
+      type: "error",
+      msg: "Impossible de récupérer ce lien automatiquement pour l'instant. Ouvre le lien dans ton navigateur, copie tout le contenu (Ctrl+A puis Ctrl+C) et colle-le ci-dessous.",
+    });
   };
+
+  useEffect(() => {
+    if (savedUrl) {
+      setUrl(savedUrl);
+      tryFetchUrl(true);
+    }
+    // eslint-disable-next-line
+  }, []);
 
   const pasteClipboard = async () => {
     try {
@@ -1199,8 +1221,8 @@ function ImportIcalModal({ onClose, onImport }) {
     <Modal title="Importer depuis Airbnb" onClose={onClose}>
       <div className="space-y-3">
         <p className="text-sm" style={{ color: COLORS.inkSoft }}>
-          Sur Airbnb : Calendrier → Disponibilité → Synchronisation des calendriers → Exporter le calendrier. Copie le lien
-          en .ics, ou ouvre-le et copie tout son contenu.
+          Sur Airbnb : Calendrier → Disponibilité → Synchronisation des calendriers → Exporter le calendrier. Colle le lien
+          une fois ci-dessous : il est enregistré en sécurité (pas dans le code du site) et resservira à chaque import.
         </p>
 
         <label className="block">
@@ -1213,10 +1235,13 @@ function ImportIcalModal({ onClose, onImport }) {
               className="flex-1 rounded-xl border px-3 py-2.5 text-[14px] bg-white"
               style={{ borderColor: COLORS.line }}
             />
-            <button onClick={tryFetchUrl} disabled={loading} className="rounded-xl px-3 text-white" style={{ background: COLORS.ink }}>
+            <button onClick={() => tryFetchUrl(false)} disabled={loading} className="rounded-xl px-3 text-white" style={{ background: COLORS.ink }}>
               <Download size={18} />
             </button>
           </div>
+          {loading && (
+            <p className="text-xs mt-1" style={{ color: COLORS.inkSoft }}>Récupération du calendrier…</p>
+          )}
         </label>
 
         <div className="flex items-center gap-2">
@@ -1505,6 +1530,7 @@ function App() {
   const [shopping, setShopping] = useState([]);
   const [observations, setObservations] = useState([]);
   const [quota, setQuota] = useState(20);
+  const [icsUrl, setIcsUrl] = useState("");
 
   const [openReservation, setOpenReservation] = useState(null);
   const [editReservation, setEditReservation] = useState(null);
@@ -1524,7 +1550,7 @@ function App() {
         loadShared("reservations", []),
         loadShared("unavailabilities", []),
         loadShared("shopping-list", []),
-        loadShared("settings", { quota: 20, pin: null }),
+        loadShared("settings", { quota: 20, pin: null, icsUrl: "" }),
         loadShared("employees", []),
         loadShared("observations", []),
       ]);
@@ -1533,6 +1559,7 @@ function App() {
       setShopping(shop);
       setQuota(settings.quota ?? 20);
       setAdminPin(settings.pin ?? null);
+      setIcsUrl(settings.icsUrl ?? "");
       setEmployees(emps);
       setObservations(obs);
       setReady(true);
@@ -1553,12 +1580,16 @@ function App() {
   }, []);
   const persistQuota = useCallback((q) => {
     setQuota(q);
-    saveShared("settings", { quota: q, pin: adminPin });
-  }, [adminPin]);
+    saveShared("settings", { quota: q, pin: adminPin, icsUrl });
+  }, [adminPin, icsUrl]);
   const persistPin = useCallback((pin) => {
     setAdminPin(pin);
-    saveShared("settings", { quota, pin });
-  }, [quota]);
+    saveShared("settings", { quota, pin, icsUrl });
+  }, [quota, icsUrl]);
+  const persistIcsUrl = useCallback((url) => {
+    setIcsUrl(url);
+    saveShared("settings", { quota, pin: adminPin, icsUrl: url });
+  }, [quota, adminPin]);
   const persistEmployees = useCallback((next) => {
     setEmployees(next);
     saveShared("employees", next);
@@ -1780,7 +1811,12 @@ function App() {
       )}
 
       {showImport && role === "admin" && (
-        <ImportIcalModal onClose={() => setShowImport(false)} onImport={handleIcalImport} />
+        <ImportIcalModal
+          onClose={() => setShowImport(false)}
+          onImport={handleIcalImport}
+          savedUrl={icsUrl}
+          onSaveUrl={persistIcsUrl}
+        />
       )}
 
       {dayList && (
