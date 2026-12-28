@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-28-01-25";
+const APP_VERSION = "2026-12-28-08-35";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -1372,7 +1372,15 @@ function ImportIcalModal({ onClose, onImport, savedUrl, onSaveUrl }) {
 /* ============================================================
    PROFILE CHOOSER (login screen)
    ============================================================ */
-function ProfileChooser({ employees, onPickAdmin, onPickEmployee }) {
+function ProfileChooser({ onPickAdmin, onEmployeeLogin }) {
+  const [pseudo, setPseudo] = useState("");
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState("");
+  const submit = () => {
+    if (!pseudo.trim() || code.length !== 4) { setErr("Indique ton prénom et ton code à 4 chiffres."); return; }
+    const e = onEmployeeLogin(pseudo, code);
+    if (e) setErr(e);
+  };
   return (
     <div className="min-h-screen flex flex-col items-center justify-center px-6" style={{ background: COLORS.canvas, fontFamily: "Inter, sans-serif" }}>
       <p className="text-xs font-semibold tracking-wide mb-1" style={{ color: COLORS.inkSoft }}>LES CHARMES DE SAINT LÉO</p>
@@ -1394,25 +1402,32 @@ function ProfileChooser({ employees, onPickAdmin, onPickEmployee }) {
 
       <div className="w-full max-w-xs">
         <p className="text-xs font-semibold mb-2" style={{ color: COLORS.inkSoft }}>Collaborateur</p>
-        {employees.length === 0 && (
-          <p className="text-sm rounded-xl p-3" style={{ background: COLORS.surface, color: COLORS.inkSoft, border: `1px solid ${COLORS.line}` }}>
-            Aucun profil n'a encore été créé. Demande au propriétaire de t'en créer un.
-          </p>
-        )}
-        <div className="space-y-2">
-          {employees.map((e) => (
-            <button
-              key={e.id}
-              onClick={() => onPickEmployee(e)}
-              className="w-full flex items-center gap-3 rounded-2xl p-4"
-              style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}
-            >
-              <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0" style={{ background: COLORS.arrivalSoft }}>
-                <Users size={20} color={COLORS.arrival} />
-              </div>
-              <p className="font-semibold" style={{ color: COLORS.ink }}>{e.pseudo}</p>
-            </button>
-          ))}
+        <div className="rounded-2xl p-4 space-y-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+          <input
+            value={pseudo}
+            onChange={(e) => { setPseudo(e.target.value); setErr(""); }}
+            placeholder="Ton prénom"
+            autoCapitalize="words"
+            autoComplete="off"
+            className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white"
+            style={{ borderColor: COLORS.line }}
+          />
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            value={code}
+            onChange={(e) => { setCode(e.target.value.replace(/\D/g, "").slice(0, 4)); setErr(""); }}
+            onKeyDown={(e) => e.key === "Enter" && submit()}
+            placeholder="Code à 4 chiffres"
+            autoComplete="off"
+            className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white"
+            style={{ borderColor: COLORS.line }}
+          />
+          {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
+          <button onClick={submit} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
+            Se connecter
+          </button>
         </div>
       </div>
     </div>
@@ -1729,11 +1744,12 @@ function App() {
     setShowOwnerPin(false);
   };
 
-  const handleEmployeeLoginSuccess = () => {
-    const next = { type: "employee", id: employeeLoginTarget.id, pseudo: employeeLoginTarget.pseudo };
+  const handleEmployeeLogin = (pseudoInput, code) => {
+    const target = employees.find((e) => e.pseudo.trim().toLowerCase() === pseudoInput.trim().toLowerCase());
+    if (!target || target.pin !== code) return "Prénom ou code incorrect.";
+    const next = { type: "employee", id: target.id, pseudo: target.pseudo };
     setIdentity(next);
-    const targetId = employeeLoginTarget.id;
-    setEmployeeLoginTarget(null);
+    const targetId = target.id;
     // Enregistre la date/heure de connexion (en relisant la liste pour ne pas écraser les autres)
     (async () => {
       try {
@@ -1741,6 +1757,7 @@ function App() {
         persistEmployees(fresh.map((x) => (x.id === targetId ? { ...x, lastLogin: new Date().toISOString() } : x)));
       } catch (err) {}
     })();
+    return null;
   };
 
   const saveReservation = (r) => {
@@ -1803,9 +1820,8 @@ function App() {
     return (
       <>
         <ProfileChooser
-          employees={employees}
           onPickAdmin={() => setShowOwnerPin(true)}
-          onPickEmployee={(e) => setEmployeeLoginTarget(e)}
+          onEmployeeLogin={handleEmployeeLogin}
         />
         {showOwnerPin && (
           <PinModal
@@ -1813,15 +1829,6 @@ function App() {
             allowSetup
             onClose={() => setShowOwnerPin(false)}
             onSuccess={handleOwnerPinSuccess}
-          />
-        )}
-        {employeeLoginTarget && (
-          <PinModal
-            expectedPin={employeeLoginTarget.pin}
-            title={`Code de ${employeeLoginTarget.pseudo}`}
-            subtitle="Entre ton code à 4 chiffres."
-            onClose={() => setEmployeeLoginTarget(null)}
-            onSuccess={handleEmployeeLoginSuccess}
           />
         )}
       </>
