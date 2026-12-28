@@ -201,7 +201,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-28-08-35";
+const APP_VERSION = "2026-12-28-08-50";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -1373,12 +1373,13 @@ function ImportIcalModal({ onClose, onImport, savedUrl, onSaveUrl }) {
    PROFILE CHOOSER (login screen)
    ============================================================ */
 function ProfileChooser({ onPickAdmin, onEmployeeLogin }) {
+  const [remember, setRemember] = useState(false);
   const [pseudo, setPseudo] = useState("");
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
   const submit = () => {
     if (!pseudo.trim() || code.length !== 4) { setErr("Indique ton prénom et ton code à 4 chiffres."); return; }
-    const e = onEmployeeLogin(pseudo, code);
+    const e = onEmployeeLogin(pseudo, code, remember);
     if (e) setErr(e);
   };
   return (
@@ -1424,6 +1425,10 @@ function ProfileChooser({ onPickAdmin, onEmployeeLogin }) {
             className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white"
             style={{ borderColor: COLORS.line }}
           />
+          <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: COLORS.inkSoft }}>
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="w-4 h-4" />
+            Se souvenir de moi
+          </label>
           {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
           <button onClick={submit} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
             Se connecter
@@ -1733,7 +1738,21 @@ function App() {
   const role = identity ? (identity.type === "admin" ? "admin" : "employee") : null;
   CURRENT_NAME = identity ? (identity.type === "employee" ? identity.pseudo : "Propriétaire") : "";
 
+  const autoLoginTried = useRef(false);
+  useEffect(() => {
+    if (!ready || identity || autoLoginTried.current) return;
+    autoLoginTried.current = true;
+    try {
+      const saved = JSON.parse(localStorage.getItem("charmes-remember-employee") || "null");
+      const target = saved && employees.find((e) => e.id === saved.id && e.pin === saved.pin);
+      if (target) setIdentity({ type: "employee", id: target.id, pseudo: target.pseudo });
+      else if (saved) localStorage.removeItem("charmes-remember-employee");
+    } catch (e) {}
+  }, [ready, identity, employees]);
+
+  const REMEMBER_KEY = "charmes-remember-employee";
   const changeProfile = () => {
+    try { localStorage.removeItem(REMEMBER_KEY); } catch (e) {}
     setIdentity(null);
   };
 
@@ -1744,9 +1763,13 @@ function App() {
     setShowOwnerPin(false);
   };
 
-  const handleEmployeeLogin = (pseudoInput, code) => {
+  const handleEmployeeLogin = (pseudoInput, code, remember) => {
     const target = employees.find((e) => e.pseudo.trim().toLowerCase() === pseudoInput.trim().toLowerCase());
     if (!target || target.pin !== code) return "Prénom ou code incorrect.";
+    try {
+      if (remember) localStorage.setItem(REMEMBER_KEY, JSON.stringify({ id: target.id, pin: target.pin }));
+      else localStorage.removeItem(REMEMBER_KEY);
+    } catch (e) {}
     const next = { type: "employee", id: target.id, pseudo: target.pseudo };
     setIdentity(next);
     const targetId = target.id;
