@@ -212,7 +212,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-29-sous-total";
+const APP_VERSION = "2026-12-29-tarifs-fixes";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -393,7 +393,7 @@ const SHARED_DEFAULTS = {
 };
 // Réservé au propriétaire : les règles Firebase en refusent la lecture aux collaborateurs.
 const OWNER_DEFAULTS = {
-  "owner-settings": { icsUrl: "", singlePrice: 20, doublePrice: 20, towelPrice: 15 },
+  "owner-settings": { icsUrl: "" },
   "revenues": { stays: [], history: {} },
   "employees": [], // anciens profils, à recréer avec un vrai compte
 };
@@ -779,7 +779,7 @@ const EXTRAS = [
   ["options", "Autres (romance…)"],
 ];
 // Calculés tout seuls : nombre saisi pour le planning × tarif.
-const feeRates = (o) => ({ single: Number(o.singlePrice ?? 20), double: Number(o.doublePrice ?? 20), towel: Number(o.towelPrice ?? 15) });
+const PRICES = { single: 20, double: 20, towel: 15 }; // tarifs fixes, en euros
 const feesFor = (r, p) => ({
   bedsFee: (r.bedsSingle || 0) * p.single + (r.bedsDouble || 0) * p.double,
   linenFee: (r.towels || 0) * p.towel,
@@ -856,8 +856,9 @@ const OwnerInfo = React.createContext(null); // réservation -> séjour payé ; 
 /* ============================================================
    RESERVATION FORM (admin: create / edit)
    ============================================================ */
-function ReservationForm({ initial, stay, rates: today, onSave, onDelete, onClose }) {
-  // Un séjour déjà payé garde les tarifs de l'époque, même si tu les changes ensuite.
+function ReservationForm({ initial, stay, onSave, onDelete, onClose }) {
+  // Un séjour déjà payé garde les tarifs de l'époque, même si les prix ont changé depuis.
+  const today = PRICES;
   const old = (stay && stay.rates) || {};
   const rates = {
     single: stay && stay.bedsFee > 0 ? old.single ?? today.single : today.single,
@@ -866,8 +867,9 @@ function ReservationForm({ initial, stay, rates: today, onSave, onDelete, onClos
   };
   // Repris du tableau : un montant sans nombre, que l'on retrouve par le tarif.
   const paidCount = (fee, price) => { const n = stay && price ? (Number(fee) || 0) / price : 0; return Number.isInteger(n) ? n : 0; };
-  const paidBeds = stay && rates.single === rates.double ? paidCount(stay.bedsFee, rates.single) : 0;
-  const paidTowels = Math.min(stay ? paidCount(stay.linenFee, rates.towel) : 0, TOWEL_OPTIONS.length - 1);
+  const paidAt = { ...today, ...((stay && stay.rates) || {}) };
+  const paidBeds = stay && paidAt.single === paidAt.double ? paidCount(stay.bedsFee, paidAt.single) : 0;
+  const paidTowels = Math.min(stay ? paidCount(stay.linenFee, paidAt.towel) : 0, TOWEL_OPTIONS.length - 1);
   const [r, setR] = useState(
     // Airbnb n'envoie pas le nombre de voyageurs (1 par défaut) : on reprend celui des revenus.
     (initial && { ...initial, guests: initial.guests === 1 && stay ? stay.guests : initial.guests, towels: initial.towels || paidTowels }) || {
@@ -896,6 +898,10 @@ function ReservationForm({ initial, stay, rates: today, onSave, onDelete, onClos
   const [typing, setTyping] = useState({}); // montants que l'on corrige à la main
   const bedsCount = (r.bedsSingle || 0) + (r.bedsDouble || 0);
   const detail = feeDetail(r, rates);
+  const extrasTotal = EXTRAS.reduce((t, [k]) => t + (amountOf(mine[k]) || 0), 0);
+  const shares = { [mine.origin]: amountOf(mine.price) || 0 };
+  shares[mine.extrasBy] = (shares[mine.extrasBy] || 0) + extrasTotal;
+  const oldPrices = ["single", "double", "towel"].some((k) => rates[k] !== today[k]);
   const setCount = (field, fee) => (v) => {
     const next = { ...r, [field]: Number(v) };
     setR(next);
@@ -945,8 +951,7 @@ function ReservationForm({ initial, stay, rates: today, onSave, onDelete, onClos
         {paidBeds > 0 && bedsCount !== paidBeds && (
           <p className="text-sm rounded-xl p-3" style={{ background: COLORS.amberSoft, color: COLORS.ink }}>{paidBeds} lit{paidBeds > 1 ? "s" : ""} déjà payé{paidBeds > 1 ? "s" : ""} : choisis combien de simples et de doubles.</p>
         )}
-        <p className="text-xs" style={{ color: COLORS.inkSoft }}>Le montant se calcule tout seul, plus bas : lit simple {eur(rates.single)}, lit double {eur(rates.double)}, lot de serviettes {eur(rates.towel)}.</p>
-
+        <p className="text-xs" style={{ color: COLORS.inkSoft }}>Le montant se calcule tout seul, plus bas{oldPrices ? " (anciens tarifs gardés)" : ""} : lit simple {eur(rates.single)}, lit double {eur(rates.double)}, lot de serviettes {eur(rates.towel)}.</p>
         <label className="block pt-1">
           <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Instructions pour la femme de ménage</span>
           <textarea
@@ -991,13 +996,15 @@ function ReservationForm({ initial, stay, rates: today, onSave, onDelete, onClos
             })}
             <div className="flex items-center justify-between py-3 text-sm font-semibold" style={{ borderTop: `2px solid ${COLORS.line}`, color: COLORS.ink }}>
               <span>Total ventes complémentaires</span>
-              <span>{eur(EXTRAS.reduce((t, [k]) => t + (amountOf(mine[k]) || 0), 0))}</span>
+              <span>{eur(extrasTotal)}</span>
             </div>
           </div>
           <Select label="Ventes complémentaires payées par" value={mine.extrasBy} onChange={setOwn("extrasBy")} options={ORIGINS} />
-          <div className="flex items-center justify-between rounded-xl px-3 py-2.5" style={{ background: COLORS.surface, color: COLORS.ink }}>
-            <span className="text-sm font-semibold">Total de la réservation</span>
-            <span className="font-semibold">{eur(["price", ...EXTRAS.map(([k]) => k)].reduce((t, k) => t + (amountOf(mine[k]) || 0), 0))}</span>
+          <div className="rounded-xl px-3 py-2.5" style={{ background: COLORS.surface, color: COLORS.ink }}>
+            <div className="flex items-center justify-between font-semibold"><span className="text-sm">Total de la réservation</span><span>{eur((amountOf(mine.price) || 0) + extrasTotal)}</span></div>
+            {Object.entries(shares).filter(([, v]) => v).map(([by, v]) => (
+              <div key={by} className="flex items-center justify-between text-sm mt-1" style={{ color: COLORS.inkSoft }}><span>dont payé par {by}</span><span>{eur(v)}</span></div>
+            ))}
           </div>
           <Select label="Logement" value={PLACES[mine.place]} onChange={(v) => setOwn("place")(v === PLACES.appart ? "appart" : "maison")} options={Object.values(PLACES)} />
           {ownField("Note privée", "note")}
@@ -2276,33 +2283,7 @@ function StayForm({ initial, onSave, onDelete, onClose }) {
   );
 }
 
-const RATE_FIELDS = [["singlePrice", "single", "Lit simple (€)"], ["doublePrice", "double", "Lit double (€)"], ["towelPrice", "towel", "Lot serviettes (€)"]];
-function RatesCard({ rates, onSave }) {
-  const [v, setV] = useState(() => Object.fromEntries(RATE_FIELDS.map(([key, k]) => [key, amountText(rates[k])])));
-  const [msg, setMsg] = useState("");
-  const save = async () => {
-    const next = Object.fromEntries(RATE_FIELDS.map(([key]) => [key, amountOf(v[key])]));
-    if (!Object.values(next).every((n) => n !== null && n >= 0)) { setMsg("Vérifie les tarifs."); return; }
-    setMsg((await onSave(next)) ? "Enregistré. Les réservations déjà payées ne changent pas." : "Les tarifs n'ont pas pu être enregistrés.");
-  };
-  return (
-    <div className="rounded-2xl p-4 mb-4" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
-      <p className="text-sm font-semibold mb-2" style={{ color: COLORS.ink }}>Mes tarifs</p>
-      <div className="grid grid-cols-3 gap-2 mb-3 items-end">
-        {RATE_FIELDS.map(([key, , label]) => (
-          <label key={key} className="block">
-            <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>{label}</span>
-            <input inputMode="decimal" value={v[key]} onChange={(e) => { const value = e.target.value; setV((x) => ({ ...x, [key]: value })); setMsg(""); }} className="w-full rounded-xl border px-3 py-2.5 text-[16px] bg-white" style={{ borderColor: COLORS.line, color: COLORS.ink }} />
-          </label>
-        ))}
-      </div>
-      <button onClick={save} className="w-full rounded-xl py-2.5 text-sm font-semibold" style={{ background: COLORS.canvas, color: COLORS.ink }}>Enregistrer mes tarifs</button>
-      {msg && <p className="text-sm mt-2" style={{ color: COLORS.inkSoft }}>{msg}</p>}
-    </div>
-  );
-}
-
-function RevenusTab({ data, links, reservations, onChange, onNew, onOpenReservation, onPlan, rates, onSaveRates }) {
+function RevenusTab({ data, links, reservations, onChange, onNew, onOpenReservation, onPlan }) {
   const stays = links.stays, history = data.history || {};
   const thisYear = new Date().getFullYear();
   const [year, setYear] = useState(thisYear);
@@ -2540,7 +2521,6 @@ function RevenusTab({ data, links, reservations, onChange, onNew, onOpenReservat
           </div>
         ))}
       </div>
-      <RatesCard rates={rates} onSave={onSaveRates} />
       {!Object.keys(history).length && (
         <button onClick={() => fileRef.current.click()} className="w-full rounded-xl py-3 text-sm font-semibold" style={{ background: COLORS.surface, color: COLORS.inkSoft }}>Importer mon historique</button>
       )}
@@ -2574,7 +2554,6 @@ function App() {
   const [observations, setObservations] = useState([]);
   const [quota, setQuota] = useState(20);
   const [icsUrl, setIcsUrl] = useState("");
-  const [rates, setRates] = useState(() => feeRates({}));
   const [pushUrl, setPushUrl] = useState("");
   const [showNotifications, setShowNotifications] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -2630,7 +2609,7 @@ function App() {
     else if (key === "observations") setObservations(value);
     else if (key === "employees") setLegacyProfiles(value);
     else if (key === "revenues") setRevenues(value);
-    else if (key === "owner-settings") { setIcsUrl(value.icsUrl ?? ""); setRates(feeRates(value)); }
+    else if (key === "owner-settings") setIcsUrl(value.icsUrl ?? "");
     else if (key === "settings") {
       setQuota(value.quota ?? 20);
       setPushUrl(value.pushUrl ?? "");
@@ -2987,8 +2966,6 @@ function App() {
             onNew={() => setShowAddForm(true)}
             onOpenReservation={setEditReservation}
             onPlan={setStayToPlan}
-            rates={rates}
-            onSaveRates={(v) => change("owner-settings", (o) => ({ ...o, ...v }))}
           />
         )}
 
@@ -3057,7 +3034,6 @@ function App() {
       {(showAddForm || editReservation || stayToPlan) && role === "admin" && (
         <ReservationForm
           initial={editReservation}
-          rates={rates}
           stay={editReservation ? links.byReservation.get(editReservation.id) : stayToPlan}
           onSave={saveReservation}
           onDelete={deleteReservation}
