@@ -12,6 +12,8 @@
 <title>Les charmes de Saint Léo</title>
 <link rel="apple-touch-icon" href="icon-v2.png">
 <link rel="icon" href="icon-v2.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#ECEAE2">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap">
 <script src="https://cdn.tailwindcss.com/3.4.17"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
@@ -149,6 +151,10 @@ const ClipboardPaste = makeIcon([
   el("path", { key: 4, d: "M21 14H11" }),
   el("path", { key: 5, d: "m15 10-4 4 4 4" }),
 ]);
+const Bell = makeIcon([
+  el("path", { key: 1, d: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }),
+  el("path", { key: 2, d: "M13.7 21a2 2 0 0 1-3.4 0" }),
+]);
 const CheckCircle2 = makeIcon([
   el("path", { key: 1, d: "M22 11.08V12a10 10 0 1 1-5.93-9.14" }),
   el("polyline", { key: 2, points: "22 4 12 14.01 9 11.01" }),
@@ -201,7 +207,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-28-08-50";
+const APP_VERSION = "2026-12-29-notifications";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -372,23 +378,176 @@ function getDb() {
   return window.firebase.firestore();
 }
 
-async function loadShared(key, fallback) {
-  try {
-    const snap = await getDb().collection("app-data").doc(key).get();
-    if (!snap.exists) return fallback;
-    const data = snap.data();
-    return data && data.value ? JSON.parse(data.value) : fallback;
-  } catch (e) {
-    reportSyncError(`lecture de "${key}"`, e);
-    return fallback;
-  }
+const SHARED_DEFAULTS = {
+  "reservations": [],
+  "unavailabilities": [],
+  "shopping-list": [],
+  "settings": { quota: 20, pin: null, icsUrl: "", pushUrl: "" },
+  "employees": [],
+  "observations": [],
+  "todo-list": [],
+};
+const cloneData = (v) => JSON.parse(JSON.stringify(v));
+const readSnap = (snap, fallback) => {
+  const data = snap.exists ? snap.data() : null;
+  return data && data.value ? JSON.parse(data.value) : cloneData(fallback);
+};
+
+// Écoute une donnée en direct : tout changement fait sur un autre téléphone arrive ici.
+function watchShared(key, onValue, onFail) {
+  return getDb().collection("app-data").doc(key).onSnapshot(
+    { includeMetadataChanges: true },
+    (snap) => {
+      // Hors connexion, "absent" veut dire "pas encore reçu", pas "vide".
+      if (!snap.exists && snap.metadata.fromCache) return;
+      try { onValue(readSnap(snap, SHARED_DEFAULTS[key])); } catch (e) { onFail(e); }
+    },
+    onFail
+  );
 }
-async function saveShared(key, value) {
+
+// Applique UN changement sur la dernière version en ligne, au lieu de réécrire
+// toute la liste depuis ce téléphone : deux personnes ne s'écrasent plus.
+async function changeShared(key, fallback, change) {
+  const ref = getDb().collection("app-data").doc(key);
+  return getDb().runTransaction(async (tx) => {
+    const before = readSnap(await tx.get(ref), fallback);
+    const after = change(cloneData(before));
+    if (JSON.stringify(after) !== JSON.stringify(before)) tx.set(ref, { value: JSON.stringify(after) });
+    return { before, after };
+  });
+}
+
+/* ============================================================
+   NOTIFICATIONS (bandeau + pastille)
+   ============================================================ */
+const PUSH_PUBLIC_KEY = "BNeaMF_9KoKI9_ppddRoz6nw-X9OE1DG4lr1D6qoVNdMqh7REECdNkd2gvNbX4NrCAVK1ckrXA8aC8btI7A96kk";
+const PUSH_ON_KEY = "charmes-notifications-on";
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const keyToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const cleanPushUrl = (value) => {
   try {
-    await getDb().collection("app-data").doc(key).set({ value: JSON.stringify(value) });
-  } catch (e) {
-    reportSyncError(`écriture de "${key}"`, e);
+    const u = new URL(/^https?:/i.test(value.trim()) ? value.trim() : `https://${value.trim()}`);
+    return u.hostname.endsWith(".workers.dev") ? `https://${u.hostname}/` : null;
+  } catch (e) { return null; }
+};
+const whoAmI = (identity) => (identity.type === "admin" ? "admin" : identity.id);
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch((e) => console.error("Notifications indisponibles :", e));
+}
+
+async function clearBadge() {
+  try {
+    if (navigator.clearAppBadge) await navigator.clearAppBadge();
+    if ("caches" in window) await caches.delete("charmes-badge");
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && reg.getNotifications) (await reg.getNotifications()).forEach((n) => n.close());
+    }
+  } catch (e) {}
+}
+
+// Inscrit ce téléphone (ou met à jour le profil auquel il est rattaché).
+async function registerPhone(identity) {
+  const reg = await navigator.serviceWorker.ready;
+  const sub = (await reg.pushManager.getSubscription())
+    || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyToBytes(PUSH_PUBLIC_KEY) }));
+  const { endpoint, keys } = sub.toJSON();
+  const who = whoAmI(identity);
+  await changeShared("push-subscriptions", [], (list) => [...list.filter((s) => s.endpoint !== endpoint), { endpoint, keys, who }]);
+  return endpoint;
+}
+async function unregisterPhone() {
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  if (!sub) return;
+  await changeShared("push-subscriptions", [], (list) => list.filter((s) => s.endpoint !== sub.endpoint));
+  await sub.unsubscribe();
+}
+
+async function sendPush(url, who, message, onlyEndpoint) {
+  const res = await fetch(url, {
+    method: "POST",
+    keepalive: true, // part même si l'appli est fermée juste après
+    headers: { "Content-Type": "text/plain" },
+    body: JSON.stringify({ who, ...message, onlyEndpoint }),
+  });
+  const out = await res.json();
+  if (!res.ok) throw new Error(out.error || `réponse ${res.status}`);
+  if (out.expired && out.expired.length) {
+    changeShared("push-subscriptions", [], (list) => list.filter((s) => !out.expired.includes(s.endpoint))).catch(() => {});
   }
+  return out;
+}
+
+const fmtDay = (iso) => {
+  const d = fromISO(iso);
+  return `${d.getDate()} ${MOIS[d.getMonth()].toLowerCase()}`;
+};
+const fmtSpan = (a, b) => (a === b ? fmtDay(a) : `${fmtDay(a)} → ${fmtDay(b)}`);
+const RESERVATION_FIELDS = [
+  ["towels", "serviettes"], ["bedsSingle", "lits simples"], ["bedsDouble", "lits doubles"],
+  ["guests", "voyageurs"], ["guestArrivalTime", "heure d'arrivée"], ["guestDepartureTime", "heure de départ"],
+];
+
+function describeReservation(old, r) {
+  const parts = [];
+  if (old.checkin !== r.checkin || old.checkout !== r.checkout) parts.push(`dates : ${fmtSpan(r.checkin, r.checkout)}`);
+  for (const [k, label] of RESERVATION_FIELDS) {
+    const a = old[k] ?? 0, b = r[k] ?? 0;
+    if (a !== b) parts.push(`${label} : ${a} → ${b}`);
+  }
+  if ((old.notes || "") !== (r.notes || "")) parts.push("instructions modifiées");
+  const was = getShifts(old), now = getShifts(r);
+  for (const s of now) {
+    const o = was.find((x) => x.by === s.by);
+    if (!o || o.start !== s.start || o.end !== s.end || (o.pause || 0) !== (s.pause || 0)) {
+      parts.push(`ménage de ${s.by} : ${s.start && s.end ? `${s.start}–${s.end}` : "horaires non renseignés"}`);
+    }
+  }
+  for (const o of was) if (!now.some((s) => s.by === o.by)) parts.push(`créneau de ${o.by} supprimé`);
+  return parts;
+}
+
+// Compare avant / après et rédige le bandeau. null = rien à signaler.
+function describeChange(key, before, after) {
+  if (!Array.isArray(before) || !Array.isArray(after)) return null;
+  const old = new Map(before.map((x) => [x.id, x]));
+  const now = new Map(after.map((x) => [x.id, x]));
+  const added = after.filter((x) => !old.has(x.id));
+  const removed = before.filter((x) => !now.has(x.id));
+  const kept = after.filter((x) => old.has(x.id));
+  const out = [];
+  if (key === "reservations") {
+    for (const r of added) {
+      const extra = [`${r.guests} voyageur${r.guests > 1 ? "s" : ""}`];
+      if (r.towels) extra.push(`serviettes : ${r.towels}`);
+      if (r.bedsSingle) extra.push(`lits simples : ${r.bedsSingle}`);
+      if (r.bedsDouble) extra.push(`lits doubles : ${r.bedsDouble}`);
+      out.push({ title: `Nouvelle réservation : ${fmtSpan(r.checkin, r.checkout)}`, body: extra.join(", ") });
+    }
+    for (const r of removed) out.push({ title: `Réservation supprimée : ${fmtSpan(r.checkin, r.checkout)}`, body: "" });
+    for (const r of kept) {
+      const parts = describeReservation(old.get(r.id), r);
+      if (parts.length) out.push({ title: `Réservation du ${fmtDay(old.get(r.id).checkin)}`, body: parts.join(", ") });
+    }
+  } else if (key === "unavailabilities") {
+    for (const u of added) out.push({ title: `Indisponibilité : ${fmtSpan(u.start, u.end)}`, body: [u.by, u.hours].filter(Boolean).join(", ") });
+    for (const u of removed) out.push({ title: `Indisponibilité supprimée : ${fmtSpan(u.start, u.end)}`, body: u.by || "" });
+  } else if (key === "observations") {
+    for (const o of added) out.push({ title: `Observation du ${fmtDay(o.date)}`, body: o.text });
+  } else if (key === "shopping-list" || key === "todo-list") {
+    const shop = key === "shopping-list";
+    for (const i of added) out.push({ title: shop ? "À acheter" : "À faire", body: i.text });
+    for (const i of kept) if (i.done && !old.get(i.id).done) out.push({ title: shop ? "Acheté" : "Tâche faite", body: i.text });
+  }
+  if (!out.length) return null;
+  if (out.length === 1) return out[0];
+  return {
+    title: `${out.length} changements dans le planning`,
+    body: out.slice(0, 3).map((x) => x.title).join("\n") + (out.length > 3 ? "\n…" : ""),
+  };
 }
 
 /* ============================================================
@@ -1616,6 +1775,127 @@ function DayDetailModal({ iso, reservations, items, observations, role, currentP
 }
 
 /* ============================================================
+   NOTIFICATIONS : réglages
+   ============================================================ */
+function NotificationsModal({ identity, pin, pushUrl, onSaveUrl, onClose }) {
+  const isAdmin = identity.type === "admin";
+  const [url, setUrl] = useState(pushUrl || "");
+  const [on, setOn] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState(null);
+  const supported = pushSupported();
+
+  useEffect(() => {
+    if (!supported) return;
+    (async () => {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && (await reg.pushManager.getSubscription());
+      setOn(!!sub && Notification.permission === "granted");
+    })().catch(() => {});
+  }, [supported]);
+
+  const run = async (work) => {
+    setBusy(true);
+    setStatus(null);
+    try { setStatus({ ok: true, msg: await work() }); }
+    catch (e) { setStatus({ ok: false, msg: (e && e.message) || String(e) }); }
+    setBusy(false);
+  };
+  const enable = () => {
+    // La demande d'autorisation doit partir directement du toucher (règle d'Apple).
+    const asked = Notification.requestPermission();
+    run(async () => {
+      if ((await asked) !== "granted") throw new Error("Notifications refusées. Autorise-les dans Réglages → Notifications → Les Charmes, puis réessaie.");
+      await registerPhone(identity);
+      try { localStorage.setItem(PUSH_ON_KEY, "1"); } catch (e) {}
+      setOn(true);
+      return "C'est activé sur ce téléphone.";
+    });
+  };
+  const disable = () => run(async () => {
+    await unregisterPhone();
+    try { localStorage.removeItem(PUSH_ON_KEY); } catch (e) {}
+    setOn(false);
+    return "Notifications coupées sur ce téléphone.";
+  });
+  const test = () => run(async () => {
+    const endpoint = await registerPhone(identity);
+    const out = await sendPush(pushUrl, { id: whoAmI(identity), pin }, { title: "Test réussi", body: "Les notifications fonctionnent sur ce téléphone." }, endpoint);
+    if (!out.sent) throw new Error(`Envoi refusé (${(out.errors || []).join(", ") || "téléphone non reconnu"}).`);
+    return "Test envoyé : le bandeau doit apparaître dans quelques secondes.";
+  });
+  const saveUrl = () => {
+    const clean = cleanPushUrl(url);
+    if (!clean) { setStatus({ ok: false, msg: "Cette adresse doit se terminer par .workers.dev" }); return; }
+    setUrl(clean);
+    run(async () => {
+      if (!(await onSaveUrl(clean))) throw new Error("L'adresse n'a pas pu être enregistrée.");
+      return "Adresse enregistrée pour tous les téléphones.";
+    });
+  };
+
+  return (
+    <Modal title="Notifications" onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-sm" style={{ color: COLORS.inkSoft }}>
+          Reçois un bandeau et une pastille sur l'icône dès que quelqu'un d'autre change le planning.
+        </p>
+        {!supported && (
+          <p className="text-sm rounded-xl p-3" style={{ background: COLORS.amberSoft, color: COLORS.ink }}>
+            Sur iPhone et iPad : ouvre ce site dans Safari, touche Partager puis « Sur l'écran d'accueil », et ouvre l'appli depuis la nouvelle icône. Il faut iOS 16.4 ou plus récent.
+          </p>
+        )}
+        {supported && !on && (
+          <button onClick={enable} disabled={busy} className="w-full flex items-center justify-center gap-2 rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
+            <Bell size={16} /> Activer les notifications
+          </button>
+        )}
+        {supported && on && (
+          <>
+            <Pill tone="arrival">Activées sur ce téléphone</Pill>
+            {pushUrl && (
+              <button onClick={test} disabled={busy} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
+                Envoyer un test
+              </button>
+            )}
+            <button onClick={disable} disabled={busy} className="w-full rounded-xl py-3 font-semibold" style={{ background: COLORS.departureSoft, color: COLORS.departure }}>
+              Couper sur ce téléphone
+            </button>
+          </>
+        )}
+        {!pushUrl && !isAdmin && (
+          <p className="text-xs" style={{ color: COLORS.inkSoft }}>Le propriétaire doit encore mettre en route le service d'envoi.</p>
+        )}
+        {isAdmin && (
+          <div className="pt-3" style={{ borderTop: `1px solid ${COLORS.line}` }}>
+            <label className="block">
+              <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Adresse du service d'envoi (Cloudflare)</span>
+              <input
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://….workers.dev"
+                autoCapitalize="none"
+                autoCorrect="off"
+                className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white mb-2"
+                style={{ borderColor: COLORS.line }}
+              />
+            </label>
+            <button onClick={saveUrl} disabled={busy || !url.trim()} className="w-full rounded-xl py-2.5 text-sm font-semibold" style={{ background: COLORS.canvas, color: COLORS.ink }}>
+              Enregistrer l'adresse
+            </button>
+          </div>
+        )}
+        {status && (
+          <p className="text-sm rounded-xl p-3" style={{ background: status.ok ? COLORS.arrivalSoft : COLORS.departureSoft, color: status.ok ? COLORS.arrival : COLORS.departure }}>
+            {status.msg}
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/* ============================================================
    APP
    ============================================================ */
 function App() {
@@ -1638,6 +1918,9 @@ function App() {
   const [observations, setObservations] = useState([]);
   const [quota, setQuota] = useState(20);
   const [icsUrl, setIcsUrl] = useState("");
+  const [pushUrl, setPushUrl] = useState("");
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [loadError, setLoadError] = useState("");
 
   const [openReservation, setOpenReservation] = useState(null);
   const [editReservation, setEditReservation] = useState(null);
@@ -1674,65 +1957,104 @@ function App() {
     return () => window.removeEventListener("sync-error", handler);
   }, []);
 
-  useEffect(() => {
-    (async () => {
-      const [res, un, shop, settings, emps, obs, todoList] = await Promise.all([
-        loadShared("reservations", []),
-        loadShared("unavailabilities", []),
-        loadShared("shopping-list", []),
-        loadShared("settings", { quota: 20, pin: null, icsUrl: "" }),
-        loadShared("employees", []),
-        loadShared("observations", []),
-        loadShared("todo-list", []),
-      ]);
-      setReservations(res);
-      setUnavail(un);
-      setShopping(shop);
-      setQuota(settings.quota ?? 20);
-      setAdminPin(settings.pin ?? null);
-      setIcsUrl(settings.icsUrl ?? "");
-      setEmployees(emps);
-      setObservations(obs);
-      setTodos(todoList);
-      setReady(true);
-    })();
+  // Dernière valeur affichée et dernière valeur confirmée en ligne, par liste.
+  const shown = useRef({});
+  const confirmed = useRef({});
+  const queues = useRef({});
+  const pushContext = useRef(null);
+
+  const show = useCallback((key, value) => {
+    shown.current[key] = value;
+    if (key === "reservations") setReservations(value);
+    else if (key === "unavailabilities") setUnavail(value);
+    else if (key === "shopping-list") setShopping(value);
+    else if (key === "todo-list") setTodos(value);
+    else if (key === "observations") setObservations(value);
+    else if (key === "employees") setEmployees(value);
+    else if (key === "settings") {
+      setQuota(value.quota ?? 20);
+      setAdminPin(value.pin ?? null);
+      setIcsUrl(value.icsUrl ?? "");
+      setPushUrl(value.pushUrl ?? "");
+    }
   }, []);
 
-  const persistReservations = useCallback((next) => {
-    setReservations(next);
-    saveShared("reservations", next);
-  }, []);
-  const persistUnavail = useCallback((next) => {
-    setUnavail(next);
-    saveShared("unavailabilities", next);
-  }, []);
-  const persistShopping = useCallback((next) => {
-    setShopping(next);
-    saveShared("shopping-list", next);
-  }, []);
-  const persistTodos = useCallback((next) => {
-    setTodos(next);
-    saveShared("todo-list", next);
-  }, []);
-  const persistQuota = useCallback((q) => {
-    setQuota(q);
-    saveShared("settings", { quota: q, pin: adminPin, icsUrl });
-  }, [adminPin, icsUrl]);
-  const persistPin = useCallback((pin) => {
-    setAdminPin(pin);
-    saveShared("settings", { quota, pin, icsUrl });
-  }, [quota, icsUrl]);
-  const persistIcsUrl = useCallback((url) => {
-    setIcsUrl(url);
-    saveShared("settings", { quota, pin: adminPin, icsUrl: url });
-  }, [quota, adminPin]);
-  const persistEmployees = useCallback((next) => {
-    setEmployees(next);
-    saveShared("employees", next);
-  }, []);
-  const persistObservations = useCallback((next) => {
-    setObservations(next);
-    saveShared("observations", next);
+  useEffect(() => {
+    const keys = Object.keys(SHARED_DEFAULTS);
+    const stops = keys.map((key) => watchShared(
+      key,
+      (value) => {
+        confirmed.current[key] = value;
+        if (!queues.current[key]) show(key, value); // sinon, un changement local est en cours d'envoi
+        if (keys.every((k) => k in confirmed.current)) setReady(true);
+      },
+      (e) => {
+        setLoadError((e && e.message) || String(e));
+        reportSyncError(`lecture de "${key}"`, e);
+      }
+    ));
+    const slow = setTimeout(() => setLoadError((m) => m || "La connexion est lente ou coupée."), 12000);
+    return () => { stops.forEach((stop) => stop()); clearTimeout(slow); };
+  }, [show]);
+
+  // Tous les changements passent ici : affichage immédiat, enregistrement, puis notification.
+  const change = useCallback((key, fn) => {
+    show(key, fn(cloneData(shown.current[key])));
+    const previous = queues.current[key] || Promise.resolve();
+    const job = previous.then(async () => {
+      try {
+        const { before, after } = await changeShared(key, SHARED_DEFAULTS[key], fn);
+        confirmed.current[key] = after;
+        const ctx = pushContext.current;
+        const message = ctx && ctx.url ? describeChange(key, before, after) : null;
+        if (message) {
+          const body = [message.body, `Par ${ctx.name}`].filter(Boolean).join("\n");
+          sendPush(ctx.url, ctx.who, { title: message.title, body }).catch((e) => reportSyncError("envoi de la notification", e));
+        }
+        return true;
+      } catch (e) {
+        reportSyncError(`écriture de "${key}", changement non enregistré`, e);
+        return false;
+      } finally {
+        if (queues.current[key] === job) {
+          queues.current[key] = null;
+          show(key, confirmed.current[key]);
+        }
+      }
+    });
+    queues.current[key] = job;
+    return job;
+  }, [show]);
+
+  const addTo = (key) => (item) => change(key, (list) => [...list, item]);
+  const removeFrom = (key) => (id) => change(key, (list) => list.filter((x) => x.id !== id));
+  const toggleIn = (key) => (id) => {
+    const item = shown.current[key].find((x) => x.id === id);
+    if (!item) return;
+    const done = !item.done;
+    change(key, (list) => list.map((x) => (x.id === id ? { ...x, done } : x)));
+  };
+  const setSetting = (name) => (value) => change("settings", (s) => ({ ...s, [name]: value }));
+
+  useEffect(() => {
+    const me = identity && identity.type === "employee" ? employees.find((e) => e.id === identity.id) : null;
+    const pin = identity && (identity.type === "admin" ? adminPin : me && me.pin);
+    pushContext.current = identity && pin
+      ? { url: pushUrl, name: identity.type === "admin" ? "le propriétaire" : identity.pseudo, who: { id: whoAmI(identity), pin }, pin }
+      : null;
+  }, [identity, employees, adminPin, pushUrl]);
+
+  // Le téléphone suit le profil connecté, et la pastille s'efface quand on ouvre l'appli.
+  useEffect(() => {
+    if (!identity || !pushSupported() || Notification.permission !== "granted") return;
+    try { if (localStorage.getItem(PUSH_ON_KEY) !== "1") return; } catch (e) { return; }
+    registerPhone(identity).catch((e) => reportSyncError("inscription aux notifications", e));
+  }, [identity]);
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === "visible") clearBadge(); };
+    onVisible();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, []);
 
   const role = identity ? (identity.type === "admin" ? "admin" : "employee") : null;
@@ -1757,7 +2079,7 @@ function App() {
   };
 
   const handleOwnerPinSuccess = (pin) => {
-    if (!adminPin) persistPin(pin);
+    if (!adminPin) change("settings", (s) => (s.pin ? s : { ...s, pin }));
     const next = { type: "admin" };
     setIdentity(next);
     setShowOwnerPin(false);
@@ -1773,43 +2095,42 @@ function App() {
     const next = { type: "employee", id: target.id, pseudo: target.pseudo };
     setIdentity(next);
     const targetId = target.id;
-    // Enregistre la date/heure de connexion (en relisant la liste pour ne pas écraser les autres)
-    (async () => {
-      try {
-        const fresh = await loadShared("employees", employees);
-        persistEmployees(fresh.map((x) => (x.id === targetId ? { ...x, lastLogin: new Date().toISOString() } : x)));
-      } catch (err) {}
-    })();
+    const lastLogin = new Date().toISOString();
+    change("employees", (list) => list.map((x) => (x.id === targetId ? { ...x, lastLogin } : x)));
     return null;
   };
 
   const saveReservation = (r) => {
-    const exists = reservations.some((x) => x.id === r.id);
-    const next = exists ? reservations.map((x) => (x.id === r.id ? r : x)) : [...reservations, r];
-    persistReservations(next);
+    const base = editReservation;
+    if (!base) {
+      change("reservations", (list) => (list.some((x) => x.id === r.id) ? list : [...list, r]));
+    } else {
+      // On n'envoie que les champs réellement modifiés dans le formulaire.
+      const patch = {};
+      Object.keys(r).forEach((k) => { if (JSON.stringify(r[k]) !== JSON.stringify(base[k])) patch[k] = r[k]; });
+      if (!reservations.some((x) => x.id === r.id)) reportSyncError("réservation", "elle vient d'être supprimée par quelqu'un d'autre.");
+      change("reservations", (list) => list.map((x) => (x.id === r.id ? { ...x, ...patch } : x)));
+    }
     setEditReservation(null);
     setShowAddForm(false);
     setOpenReservation(null);
   };
   const deleteReservation = (id) => {
-    persistReservations(reservations.filter((x) => x.id !== id));
+    removeFrom("reservations")(id);
     setEditReservation(null);
     setOpenReservation(null);
   };
   const applyShiftUpdate = (id, patch) => {
     const name = identity && identity.type === "employee" ? identity.pseudo : "Propriétaire";
-    const current = reservations.find((x) => x.id === id);
-    if (!current) return;
-    const list = getShifts(current);
     const entry = { by: name, start: patch.start, end: patch.end, pause: patch.pause, at: new Date().toISOString() };
-    const nextList = list.some((x) => x.by === name) ? list.map((x) => (x.by === name ? entry : x)) : [...list, entry];
-    persistReservations(reservations.map((x) => (x.id === id ? { ...x, shifts: nextList } : x)));
+    change("reservations", (all) => all.map((x) => {
+      if (x.id !== id) return x;
+      const list = getShifts(x);
+      return { ...x, shifts: list.some((s) => s.by === name) ? list.map((s) => (s.by === name ? entry : s)) : [...list, entry] };
+    }));
   };
   const deleteShift = (id, by) => {
-    const current = reservations.find((x) => x.id === id);
-    if (!current) return;
-    const nextList = getShifts(current).filter((x) => x.by !== by);
-    persistReservations(reservations.map((x) => (x.id === id ? { ...x, shifts: nextList } : x)));
+    change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, shifts: getShifts(x).filter((s) => s.by !== by) } : x)));
   };
   const updateShiftAndClose = (id, patch) => {
     applyShiftUpdate(id, patch);
@@ -1817,8 +2138,8 @@ function App() {
   };
 
   const handleIcalImport = (icsText) => {
-    const result = mergeICSReservations(icsText, reservations);
-    persistReservations(result.next);
+    const result = mergeICSReservations(icsText, cloneData(reservations));
+    change("reservations", (list) => mergeICSReservations(icsText, list).next);
     return result;
   };
 
@@ -1834,7 +2155,15 @@ function App() {
   if (!ready) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{ background: COLORS.canvas }}>
-        <p style={{ color: COLORS.inkSoft }}>Chargement…</p>
+        <div className="text-center px-6">
+          <p style={{ color: COLORS.inkSoft }}>Chargement…</p>
+          {loadError && (
+            <>
+              <p className="text-sm mt-3 mb-3" style={{ color: COLORS.departure }}>{loadError}</p>
+              <button onClick={() => window.location.reload()} className="rounded-xl px-4 py-2 text-sm font-semibold text-white" style={{ background: COLORS.ink }}>Réessayer</button>
+            </>
+          )}
+        </div>
       </div>
     );
   }
@@ -1869,6 +2198,9 @@ function App() {
         </div>
         {role === "admin" ? (
           <div className="flex items-center gap-2">
+            <button onClick={() => setShowNotifications(true)} className="p-2.5 rounded-full" style={{ background: COLORS.surface }} title="Notifications" aria-label="Notifications">
+              <Bell size={18} color={COLORS.ink} />
+            </button>
             <button onClick={() => setShowEmployeeManager(true)} className="p-2.5 rounded-full" style={{ background: COLORS.surface }} title="Gérer les profils">
               <Users size={18} color={COLORS.ink} />
             </button>
@@ -1880,9 +2212,14 @@ function App() {
             </button>
           </div>
         ) : (
-          <button onClick={changeProfile} className="p-2.5 rounded-full" style={{ background: COLORS.surface }}>
-            <LogOut size={18} color={COLORS.ink} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setShowNotifications(true)} className="p-2.5 rounded-full" style={{ background: COLORS.surface }} title="Notifications" aria-label="Notifications">
+              <Bell size={18} color={COLORS.ink} />
+            </button>
+            <button onClick={changeProfile} className="p-2.5 rounded-full" style={{ background: COLORS.surface }}>
+              <LogOut size={18} color={COLORS.ink} />
+            </button>
+          </div>
         )}
       </header>
 
@@ -1922,22 +2259,22 @@ function App() {
           />
         )}
         {tab === "prestations" && <PrestationsTab reservations={reservations} onOpen={setOpenReservation} />}
-        {tab === "heures" && <HeuresTab reservations={reservations} quota={quota} role={role} onSetQuota={persistQuota} onDeleteShift={deleteShift} currentPseudo={identity.type === "employee" ? identity.pseudo : ""} />}
+        {tab === "heures" && <HeuresTab reservations={reservations} quota={quota} role={role} onSetQuota={setSetting("quota")} onDeleteShift={deleteShift} currentPseudo={identity.type === "employee" ? identity.pseudo : ""} />}
         {tab === "indispo" && (
           <IndisponibiliteTab
             items={unavail}
             currentPseudo={identity.type === "employee" ? identity.pseudo : ""}
-            onAdd={(it) => persistUnavail([...unavail, it])}
-            onDelete={(id) => persistUnavail(unavail.filter((x) => x.id !== id))}
+            onAdd={addTo("unavailabilities")}
+            onDelete={removeFrom("unavailabilities")}
           />
         )}
         {tab === "afaire" && (
           <DiversTab
             canDelete={role === "admin"}
             items={todos}
-            onAdd={(it) => persistTodos([...todos, it])}
-            onToggle={(id) => persistTodos(todos.map((x) => (x.id === id ? { ...x, done: !x.done } : x)))}
-            onDelete={(id) => persistTodos(todos.filter((x) => x.id !== id))}
+            onAdd={addTo("todo-list")}
+            onToggle={toggleIn("todo-list")}
+            onDelete={removeFrom("todo-list")}
             placeholder="Ajouter une tâche…"
             emptyText="Rien à faire pour l'instant."
             doneLabel="Faites"
@@ -1948,9 +2285,9 @@ function App() {
           <DiversTab
             canDelete={role === "admin"}
             items={shopping}
-            onAdd={(it) => persistShopping([...shopping, it])}
-            onToggle={(id) => persistShopping(shopping.map((x) => (x.id === id ? { ...x, done: !x.done } : x)))}
-            onDelete={(id) => persistShopping(shopping.filter((x) => x.id !== id))}
+            onAdd={addTo("shopping-list")}
+            onToggle={toggleIn("shopping-list")}
+            onDelete={removeFrom("shopping-list")}
           />
         )}
       </main>
@@ -1976,11 +2313,21 @@ function App() {
         })}
       </nav>
 
+      {showNotifications && (
+        <NotificationsModal
+          identity={identity}
+          pin={role === "admin" ? adminPin : (employees.find((e) => e.id === identity.id) || {}).pin}
+          pushUrl={pushUrl}
+          onSaveUrl={setSetting("pushUrl")}
+          onClose={() => setShowNotifications(false)}
+        />
+      )}
+
       {showEmployeeManager && role === "admin" && (
         <EmployeeManagerModal
           employees={employees}
-          onAdd={(e) => persistEmployees([...employees, e])}
-          onDelete={(id) => persistEmployees(employees.filter((x) => x.id !== id))}
+          onAdd={addTo("employees")}
+          onDelete={removeFrom("employees")}
           onClose={() => setShowEmployeeManager(false)}
         />
       )}
@@ -2009,7 +2356,7 @@ function App() {
           onClose={() => setShowImport(false)}
           onImport={handleIcalImport}
           savedUrl={icsUrl}
-          onSaveUrl={persistIcsUrl}
+          onSaveUrl={setSetting("icsUrl")}
         />
       )}
 
@@ -2017,14 +2364,14 @@ function App() {
         <DayDetailModal
           iso={dayList.iso}
           reservations={reservations}
-          items={dayList.items}
+          items={dayList.items.map((it) => ({ ...it, r: reservations.find((x) => x.id === it.r.id) })).filter((it) => it.r)}
           observations={observations}
           role={role}
           currentPseudo={identity.type === "employee" ? identity.pseudo : identity.type === "admin" ? "Propriétaire" : ""}
           onUpdateShift={applyShiftUpdate}
           onEditFull={(r) => { setDayList(null); setEditReservation(r); }}
-          onAddObservation={(o) => persistObservations([...observations, o])}
-          onDeleteObservation={(id) => persistObservations(observations.filter((x) => x.id !== id))}
+          onAddObservation={addTo("observations")}
+          onDeleteObservation={removeFrom("observations")}
           onClose={() => setDayList(null)}
         />
       )}

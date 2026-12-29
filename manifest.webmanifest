@@ -1,0 +1,12 @@
+{
+  "id": "./",
+  "name": "Les Charmes de Saint Léo",
+  "short_name": "Les Charmes",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ECEAE2",
+  "theme_color": "#ECEAE2",
+  "icons": [{ "src": "icon-v2.png", "sizes": "180x180", "type": "image/png" }]
+}
