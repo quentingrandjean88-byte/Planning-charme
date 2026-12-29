@@ -156,6 +156,10 @@ const Bell = makeIcon([
   el("path", { key: 1, d: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" }),
   el("path", { key: 2, d: "M13.7 21a2 2 0 0 1-3.4 0" }),
 ]);
+const Euro = makeIcon([
+  el("path", { key: 1, d: "M18 6.5A7 7 0 1 0 18 17.5" }),
+  el("path", { key: 2, d: "M3 10h10M3 14h9" }),
+]);
 const CheckCircle2 = makeIcon([
   el("path", { key: 1, d: "M22 11.08V12a10 10 0 1 1-5.93-9.14" }),
   el("polyline", { key: 2, points: "22 4 12 14.01 9 11.01" }),
@@ -208,7 +212,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-29-securite";
+const APP_VERSION = "2026-12-29-nombre-lits";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -389,7 +393,8 @@ const SHARED_DEFAULTS = {
 };
 // Réservé au propriétaire : les règles Firebase en refusent la lecture aux collaborateurs.
 const OWNER_DEFAULTS = {
-  "owner-settings": { icsUrl: "" },
+  "owner-settings": { icsUrl: "", singlePrice: 20, doublePrice: 20, towelPrice: 15 },
+  "revenues": { stays: [], history: {} },
   "employees": [], // anciens profils, à recréer avec un vrai compte
 };
 const ALL_DEFAULTS = { ...SHARED_DEFAULTS, ...OWNER_DEFAULTS };
@@ -568,7 +573,7 @@ const fmtDay = (iso) => {
 };
 const fmtSpan = (a, b) => (a === b ? fmtDay(a) : `${fmtDay(a)} → ${fmtDay(b)}`);
 const RESERVATION_FIELDS = [
-  ["towels", "serviettes"], ["bedsSingle", "lits simples"], ["bedsDouble", "lits doubles"],
+  ["towels", "lots de serviettes"], ["bedsSingle", "lits simples"], ["bedsDouble", "lits doubles"],
   ["guests", "voyageurs"], ["guestArrivalTime", "heure d'arrivée"], ["guestDepartureTime", "heure de départ"],
 ];
 
@@ -603,7 +608,7 @@ function describeChange(key, before, after) {
   if (key === "reservations") {
     for (const r of added) {
       const extra = [`${r.guests} voyageur${r.guests > 1 ? "s" : ""}`];
-      if (r.towels) extra.push(`serviettes : ${r.towels}`);
+      if (r.towels) extra.push(`lots de serviettes : ${r.towels}`);
       if (r.bedsSingle) extra.push(`lits simples : ${r.bedsSingle}`);
       if (r.bedsDouble) extra.push(`lits doubles : ${r.bedsDouble}`);
       out.push({ title: `Nouvelle réservation : ${fmtSpan(r.checkin, r.checkout)}`, body: extra.join(", ") });
@@ -760,34 +765,165 @@ function OwnerLoginModal({ onClose }) {
 }
 
 /* ============================================================
+   ARGENT ET NOMS DES CLIENTS (propriétaire uniquement)
+   Rangés dans « revenues », jamais dans « reservations » : les
+   collaborateurs lisent le planning, pas cette partie.
+   ============================================================ */
+const eur = (n, digits = 2) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n || 0);
+// Ventes complémentaires : [champ, libellé]
+const EXTRAS = [
+  ["early", "Arrivée ou départ anticipé"],
+  ["bedsFee", "Lits (draps)"],
+  ["linenFee", "Linge (lots de serviettes)"],
+  ["mealsFee", "Repas (petit-déj., raclette…)"],
+  ["options", "Autres (romance…)"],
+];
+// Calculés tout seuls : nombre saisi pour le planning × tarif.
+const feeRates = (o) => ({ single: Number(o.singlePrice ?? 20), double: Number(o.doublePrice ?? 20), towel: Number(o.towelPrice ?? 15) });
+const feesFor = (r, p) => ({
+  bedsFee: (r.bedsSingle || 0) * p.single + (r.bedsDouble || 0) * p.double,
+  linenFee: (r.towels || 0) * p.towel,
+});
+const feeDetail = (r, p) => ({
+  bedsFee: [[r.bedsSingle, "simple", p.single], [r.bedsDouble, "double", p.double]].filter(([n]) => n > 0).map(([n, t, v]) => `${n} ${t}${n > 1 ? "s" : ""} × ${eur(v)}`).join(" + "),
+  linenFee: r.towels > 0 ? `${r.towels} lot${r.towels > 1 ? "s" : ""} × ${eur(p.towel)}` : "",
+});
+const extrasOf = (s) => EXTRAS.reduce((t, [k]) => t + (Number(s[k]) || 0), 0);
+const stayTotal = (s) => (Number(s.price) || 0) + extrasOf(s);
+const PLACES = { maison: "Maison", appart: "Appart" };
+const ORIGINS = ["Airbnb", "Espèces", "Le bon coin", "Autre"];
+
+// Un séjour à cheval compte dans le mois où il a le plus de nuits (le second en cas d'égalité).
+function stayPeriod(checkin, checkout) {
+  const count = {};
+  for (let d = checkin; d < checkout; d = addDays(d, 1)) count[d.slice(0, 7)] = (count[d.slice(0, 7)] || 0) + 1;
+  const key = Object.keys(count).sort().reduce((best, k) => (count[k] >= (count[best] || 0) ? k : best), checkin.slice(0, 7));
+  return { year: Number(key.slice(0, 4)), month: Number(key.slice(5)) };
+}
+
+const amountOf = (v) => {
+  const t = String(v ?? "").replace(/[\s€]/g, "").replace(",", ".");
+  return t === "" ? null : Number(t);
+};
+// 06… s'écrit par paires ; un numéro étranger garde son indicatif (+49, +32…).
+const formatPhone = (v) => {
+  const raw = String(v || "").trim();
+  let n = raw.replace(/\D/g, "");
+  if (!n) return "";
+  let foreign = raw.startsWith("+");
+  if (n.startsWith("00")) { n = n.slice(2); foreign = true; }
+  if (foreign && n.startsWith("33") && n.length === 11) { n = `0${n.slice(2)}`; foreign = false; }
+  if (!foreign && n.length === 9 && n[0] !== "0") n = `0${n}`;
+  if (!foreign && n.length === 10 && n[0] === "0") return n.match(/../g).join(" ");
+  return foreign ? (raw.startsWith("+") ? raw : `+${n}`) : n.length > 10 ? `+${n}` : raw;
+};
+function PhoneLinks({ phone }) {
+  const n = String(phone || "").replace(/[^\d+]/g, "");
+  if (!n) return null;
+  const style = { background: COLORS.canvas, color: COLORS.ink };
+  return (
+    <div className="flex gap-2 mt-2">
+      <a href={`tel:${n}`} className="flex-1 text-center rounded-lg py-2 text-xs font-semibold" style={style}>Appeler</a>
+      <a href={`sms:${n}`} className="flex-1 text-center rounded-lg py-2 text-xs font-semibold" style={style}>SMS</a>
+    </div>
+  );
+}
+const amountText = (n) => (n === null || n === undefined ? "" : String(n).replace(".", ","));
+
+// Relie chaque séjour payé à sa réservation du planning : par son identifiant,
+// sinon par les mêmes dates. Les dates du planning font foi.
+function linkStays(stays, reservations) {
+  const byId = new Map(reservations.map((x) => [x.id, x]));
+  const byReservation = new Map();
+  stays.forEach((s) => { if (s.rid && byId.has(s.rid) && !byReservation.has(s.rid)) byReservation.set(s.rid, s.id); });
+  const linkedTo = new Map([...byReservation].map(([rid, sid]) => [sid, rid]));
+  const out = stays.map((s) => {
+    let rid = linkedTo.get(s.id);
+    if (!rid) {
+      const same = reservations.find((x) => !byReservation.has(x.id) && x.checkin === s.checkin && x.checkout === s.checkout);
+      if (!same) return s;
+      rid = same.id;
+      byReservation.set(rid, s.id);
+    }
+    const x = byId.get(rid);
+    const moved = x.checkout > x.checkin && (x.checkin !== s.checkin || x.checkout !== s.checkout);
+    return { ...s, rid, linked: true, ...(moved ? { checkin: x.checkin, checkout: x.checkout, ...stayPeriod(x.checkin, x.checkout) } : {}) };
+  });
+  return { stays: out, byReservation: new Map(out.filter((s) => s.linked).map((s) => [s.rid, s])) };
+}
+const OwnerInfo = React.createContext(null); // réservation -> séjour payé ; vide pour un collaborateur
+
+/* ============================================================
    RESERVATION FORM (admin: create / edit)
    ============================================================ */
-function ReservationForm({ initial, onSave, onDelete, onClose }) {
+function ReservationForm({ initial, stay, rates: today, onSave, onDelete, onClose }) {
+  // Un séjour déjà payé garde les tarifs de l'époque, même si tu les changes ensuite.
+  const old = (stay && stay.rates) || {};
+  const rates = {
+    single: stay && stay.bedsFee > 0 ? old.single ?? today.single : today.single,
+    double: stay && stay.bedsFee > 0 ? old.double ?? today.double : today.double,
+    towel: stay && stay.linenFee > 0 ? old.towel ?? today.towel : today.towel,
+  };
+  // Repris du tableau : un montant sans nombre, que l'on retrouve par le tarif.
+  const paidCount = (fee, price) => { const n = stay && price ? (Number(fee) || 0) / price : 0; return Number.isInteger(n) ? n : 0; };
+  const paidBeds = stay && rates.single === rates.double ? paidCount(stay.bedsFee, rates.single) : 0;
+  const paidTowels = Math.min(stay ? paidCount(stay.linenFee, rates.towel) : 0, TOWEL_OPTIONS.length - 1);
   const [r, setR] = useState(
-    initial || {
+    // Airbnb n'envoie pas le nombre de voyageurs (1 par défaut) : on reprend celui des revenus.
+    (initial && { ...initial, guests: initial.guests === 1 && stay ? stay.guests : initial.guests, towels: initial.towels || paidTowels }) || {
       id: uid(),
-      checkin: todayISO(),
-      checkout: addDays(todayISO(), 3),
+      checkin: stay ? stay.checkin : todayISO(),
+      checkout: stay ? stay.checkout : addDays(todayISO(), 3),
       guestArrivalTime: "16:00",
       guestDepartureTime: "11:00",
-      guests: 1,
+      guests: stay ? stay.guests : 1,
       bedsSingle: 0,
       bedsDouble: 0,
-      towels: 0,
+      towels: paidTowels,
       shiftStart: "",
       shiftEnd: "",
       pauseMinutes: 0,
       notes: "",
     }
   );
+  const [mine, setMine] = useState({
+    name: stay ? stay.name : "", phone: (stay && stay.phone) || "", place: stay ? stay.place : "maison", origin: stay ? stay.origin : "Airbnb",
+    price: amountText(stay && stay.price), ...Object.fromEntries(EXTRAS.map(([k]) => [k, stay && stay[k] ? amountText(stay[k]) : ""])), extrasBy: (stay && stay.extrasBy) || "Airbnb", note: (stay && stay.note) || "",
+  });
+  const [err, setErr] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const setOwn = (k) => (v) => setMine((prev) => ({ ...prev, [k]: v }));
+  const [typing, setTyping] = useState({}); // montants que l'on corrige à la main
+  const bedsCount = (r.bedsSingle || 0) + (r.bedsDouble || 0);
+  const detail = feeDetail(r, rates);
+  const setCount = (field, fee) => (v) => {
+    const next = { ...r, [field]: Number(v) };
+    setR(next);
+    const amount = feesFor(next, rates)[fee];
+    setOwn(fee)(amount ? amountText(amount) : "");
+  };
+  const submit = () => {
+    if (!r.checkin || !r.checkout || r.checkout <= r.checkin) { setErr("Le départ doit être après l'arrivée."); return; }
+    const price = amountOf(mine.price);
+    const extras = Object.fromEntries(EXTRAS.map(([k]) => [k, amountOf(mine[k]) ?? 0]));
+    if ([price, ...Object.values(extras)].some(Number.isNaN)) { setErr("Vérifie les montants."); return; }
+    onSave(r, { ...mine, name: mine.name.trim(), phone: formatPhone(mine.phone), note: mine.note.trim(), price, ...extras, rates }, stay);
+  };
+  const ownField = (text, k, more = {}) => (
+    <label className="block">
+      <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>{text}</span>
+      <input value={mine[k]} onChange={(e) => setOwn(k)(e.target.value)} className="w-full rounded-xl border px-3 py-2.5 text-[16px] bg-white" style={{ borderColor: COLORS.line, color: COLORS.ink }} {...more} />
+    </label>
+  );
   const nights = diffNights(r.checkin, r.checkout) || 1;
 
   const set = (k) => (v) => setR((prev) => ({ ...prev, [k]: v }));
-  const setCheckin = (v) => setR((prev) => ({ ...prev, checkin: v, checkout: addDays(v, 1) }));
+  const setCheckin = (v) => setR((prev) => ({ ...prev, checkin: v, checkout: v && prev.checkout <= v ? addDays(v, 1) : prev.checkout }));
 
   return (
     <Modal title={initial ? "Modifier la réservation" : "Nouvelle réservation"} onClose={onClose}>
       <div className="space-y-3">
+        <p className="text-sm font-semibold" style={{ color: COLORS.ink }}>Pour le planning <span className="font-normal" style={{ color: COLORS.inkSoft }}>(visible par l'équipe)</span></p>
         <div className="grid grid-cols-2 gap-3">
           <DateField label="Arrivée" value={r.checkin} onChange={setCheckin} />
           <DateField label="Départ" value={r.checkout} onChange={set("checkout")} />
@@ -800,12 +936,16 @@ function ReservationForm({ initial, onSave, onDelete, onClose }) {
 
         <div className="grid grid-cols-2 gap-3 pt-2">
           <Select label="Voyageurs" value={r.guests} onChange={(v) => set("guests")(Number(v))} options={GUEST_OPTIONS} />
-          <Select label="Serviettes" value={r.towels} onChange={(v) => set("towels")(Number(v))} options={TOWEL_OPTIONS} />
+          <Select label="Lots de serviettes" value={r.towels} onChange={setCount("towels", "linenFee")} options={TOWEL_OPTIONS} />
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <Select label="Lits simples à faire" value={r.bedsSingle} onChange={(v) => set("bedsSingle")(Number(v))} options={BED_SINGLE_OPTIONS} />
-          <Select label="Lits doubles à faire" value={r.bedsDouble} onChange={(v) => set("bedsDouble")(Number(v))} options={BED_DOUBLE_OPTIONS} />
+          <Select label="Lits simples à faire" value={r.bedsSingle} onChange={setCount("bedsSingle", "bedsFee")} options={BED_SINGLE_OPTIONS} />
+          <Select label="Lits doubles à faire" value={r.bedsDouble} onChange={setCount("bedsDouble", "bedsFee")} options={BED_DOUBLE_OPTIONS} />
         </div>
+        {paidBeds > 0 && bedsCount !== paidBeds && (
+          <p className="text-sm rounded-xl p-3" style={{ background: COLORS.amberSoft, color: COLORS.ink }}>{paidBeds} lit{paidBeds > 1 ? "s" : ""} déjà payé{paidBeds > 1 ? "s" : ""} : choisis combien de simples et de doubles.</p>
+        )}
+        <p className="text-xs" style={{ color: COLORS.inkSoft }}>Le montant se calcule tout seul, plus bas : lit simple {eur(rates.single)}, lit double {eur(rates.double)}, lot de serviettes {eur(rates.towel)}.</p>
 
         <label className="block pt-1">
           <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Instructions pour la femme de ménage</span>
@@ -819,18 +959,59 @@ function ReservationForm({ initial, onSave, onDelete, onClose }) {
           />
         </label>
 
-        <div className="flex gap-2 pt-3">
+        <div className="rounded-2xl p-3 space-y-3" style={{ background: COLORS.amberSoft }}>
+          <p className="flex items-center gap-1.5 text-sm font-semibold" style={{ color: COLORS.ink }}><Lock size={14} color={COLORS.ink} /> Visible par toi seul</p>
+          {ownField("Nom du client", "name", { autoComplete: "off" })}
+          {ownField("Téléphone", "phone", { type: "tel", autoComplete: "off", placeholder: "06… ou +49…" })}
+          <div className="grid grid-cols-2 gap-3">
+            {ownField("Montant du séjour (€)", "price", { inputMode: "decimal" })}
+            <Select label="Séjour payé par" value={mine.origin} onChange={setOwn("origin")} options={ORIGINS} />
+          </div>
+          <p className="text-xs font-semibold pt-1" style={{ color: COLORS.ink }}>Ventes complémentaires</p>
+          <div className="rounded-xl px-3" style={{ background: COLORS.surface }}>
+            {EXTRAS.map(([k, label], i) => {
+              const counted = k in detail && !typing[k];
+              return (
+                <div key={k} className="flex items-center justify-between gap-2 py-1.5" style={{ borderTop: i ? `1px solid ${COLORS.line}` : "none", minHeight: 54 }}>
+                  <span className="text-sm" style={{ color: COLORS.ink }}>
+                    {label}
+                    {detail[k] && <span className="block text-xs" style={{ color: COLORS.inkSoft }}>{detail[k]}</span>}
+                  </span>
+                  {counted ? (
+                    <button type="button" onClick={() => setTyping((t) => ({ ...t, [k]: true }))} aria-label={`Corriger le montant : ${label}`} className="shrink-0 flex items-center gap-2 py-2 text-sm font-semibold" style={{ color: COLORS.ink }}>
+                      {eur(amountOf(mine[k]) || 0)} <Pencil size={13} color={COLORS.inkSoft} />
+                    </button>
+                  ) : (
+                    <span className="shrink-0 flex items-center gap-1 text-sm" style={{ color: COLORS.inkSoft }}>
+                      <input aria-label={`${label}, montant en euros`} inputMode="decimal" placeholder="0" value={mine[k]} onChange={(e) => setOwn(k)(e.target.value)} className="rounded-lg border px-2 py-2 text-[16px] text-right bg-white" style={{ width: 84, borderColor: COLORS.line, color: COLORS.ink }} /> €
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <Select label="Ventes complémentaires payées par" value={mine.extrasBy} onChange={setOwn("extrasBy")} options={ORIGINS} />
+          <div className="flex items-center justify-between rounded-xl px-3 py-2.5" style={{ background: COLORS.surface, color: COLORS.ink }}>
+            <span className="text-sm">Total</span>
+            <span className="font-semibold">{eur(["price", ...EXTRAS.map(([k]) => k)].reduce((t, k) => t + (amountOf(mine[k]) || 0), 0))}</span>
+          </div>
+          <Select label="Logement" value={PLACES[mine.place]} onChange={(v) => setOwn("place")(v === PLACES.appart ? "appart" : "maison")} options={Object.values(PLACES)} />
+          {ownField("Note privée", "note")}
+        </div>
+
+        {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
+        <div className="flex gap-2 pt-1">
           {initial && (
             <button
-              onClick={() => onDelete(r.id)}
+              onClick={() => (confirmDelete ? onDelete(r.id) : setConfirmDelete(true))}
               className="flex items-center justify-center gap-1.5 rounded-xl px-4 py-3 font-semibold"
               style={{ background: COLORS.departureSoft, color: COLORS.departure }}
             >
-              <Trash2 size={16} /> Supprimer
+              <Trash2 size={16} /> {confirmDelete ? "Confirmer ?" : "Supprimer"}
             </button>
           )}
           <button
-            onClick={() => onSave(r)}
+            onClick={submit}
             className="flex-1 rounded-xl py-3 font-semibold text-white"
             style={{ background: COLORS.ink }}
           >
@@ -880,6 +1061,8 @@ function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Mon cr�
 }
 
 function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, typeLabel, showShift = true }) {
+  const ownerInfo = React.useContext(OwnerInfo);
+  const stay = role === "admin" && ownerInfo ? ownerInfo.get(r.id) : null;
   const nights = diffNights(r.checkin, r.checkout) || 1;
   const statGridCols = compact ? "grid-cols-2" : "grid-cols-3";
   const statPad = compact ? "p-1.5" : "p-2";
@@ -946,7 +1129,7 @@ function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, 
         <div className={`rounded-xl ${statPad}`} style={{ background: r.towels > 0 ? COLORS.departureSoft : COLORS.surface, border: `1px solid ${r.towels > 0 ? COLORS.departure : COLORS.line}` }}>
           <Bath size={statIcon} className="mx-auto mb-1" color={r.towels > 0 ? COLORS.departure : COLORS.inkSoft} />
           <p className={statNumClassStrong} style={{ color: r.towels > 0 ? COLORS.departure : COLORS.ink }}>{r.towels}</p>
-          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>serviettes</p>
+          <p className="text-[10px]" style={{ color: COLORS.inkSoft }}>lots de serviettes</p>
         </div>
       </div>
 
@@ -954,6 +1137,19 @@ function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, 
         <div className={`rounded-xl ${compact ? "p-2" : "p-3"}`} style={{ background: COLORS.amberSoft }}>
           <p className="text-xs font-semibold mb-1" style={{ color: COLORS.amber }}>Instructions</p>
           <p className={compact ? "text-xs" : "text-sm"} style={{ color: COLORS.ink }}>{r.notes}</p>
+        </div>
+      )}
+
+      {role === "admin" && ownerInfo && (
+        <div className={`rounded-xl ${compact ? "p-2 text-xs" : "p-3 text-sm"}`} style={{ background: COLORS.surface, border: `1px dashed ${COLORS.line}`, color: COLORS.ink }}>
+          <p className="flex items-center gap-1 text-xs mb-1" style={{ color: COLORS.inkSoft }}><Lock size={11} color={COLORS.inkSoft} /> Toi seul</p>
+          <p className="font-semibold">{(stay && stay.name) || "Client à compléter"}</p>
+          <p>{stay && stay.price !== null ? eur(stayTotal(stay)) : "Montant à compléter"}{stay ? ` · ${PLACES[stay.place]}` : ""}</p>
+          {stay && stay.price !== null && <p style={{ color: COLORS.inkSoft }}>Séjour : {stay.origin}{extrasOf(stay) ? ` · Suppléments ${eur(extrasOf(stay))} : ${stay.extrasBy || stay.origin}` : ""}</p>}
+          {stay && EXTRAS.filter(([k]) => Number(stay[k]) > 0).map(([k, label]) => <p key={k} style={{ color: COLORS.inkSoft }}>{label} : {eur(stay[k])}</p>)}
+          {stay && stay.phone && <p>{stay.phone}</p>}
+          {stay && stay.note && <p style={{ color: COLORS.departure }}>{stay.note}</p>}
+          {stay && <PhoneLinks phone={stay.phone} />}
         </div>
       )}
 
@@ -1190,7 +1386,7 @@ function PrestationsTab({ reservations, onOpen }) {
                   {e.r.guests} pers ·{" "}
                   <span style={(e.r.bedsSingle || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.bedsSingle || 0} lits simples</span> ·{" "}
                   <span style={(e.r.bedsDouble || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.bedsDouble || 0} lits doubles</span> ·{" "}
-                  <span style={(e.r.towels || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.towels || 0} serviettes</span>
+                  <span style={(e.r.towels || 0) > 0 ? { color: COLORS.departure, fontWeight: 700 } : undefined}>{e.r.towels || 0} lots de serviettes</span>
                 </>
               ) : (
                 <>{e.r.guests} pers</>
@@ -2000,6 +2196,344 @@ function NotificationsModal({ identity, pushUrl, onSaveUrl, onClose }) {
 }
 
 /* ============================================================
+   REVENUS (propriétaire uniquement : les règles Firebase refusent
+   la lecture de ces données à tous les autres comptes)
+   ============================================================ */
+function readRevenueFile(text) {
+  let data;
+  try { data = JSON.parse(text); } catch (e) { data = null; }
+  if (!data || data.type !== "charmes-revenus" || !Array.isArray(data.stays)) throw new Error("Ce n'est pas le bon fichier : choisis revenus-charmes.json.");
+  return { stays: data.stays, history: data.history || {} };
+}
+
+function StayForm({ initial, onSave, onDelete, onClose }) {
+  const [s, setS] = useState(() => ({ ...initial, price: amountText(initial.price), ...Object.fromEntries(EXTRAS.map(([k]) => [k, amountText(initial[k] || 0)])), extrasBy: initial.extrasBy || initial.origin }));
+  const [err, setErr] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const set = (k) => (v) => setS((x) => ({ ...x, [k]: v }));
+  const submit = () => {
+    const price = amountOf(s.price);
+    const extras = Object.fromEntries(EXTRAS.map(([k]) => [k, amountOf(s[k]) ?? 0]));
+    if (!s.name.trim()) { setErr("Indique le nom du voyageur."); return; }
+    if (!s.checkin || !s.checkout || s.checkout <= s.checkin) { setErr("Le départ doit être après l'arrivée."); return; }
+    if (![price, ...Object.values(extras)].every(Number.isFinite)) { setErr("Vérifie les montants."); return; }
+    const sameDates = initial.checkin === s.checkin && initial.checkout === s.checkout;
+    onSave({ ...s, name: s.name.trim(), phone: formatPhone(s.phone), price, ...extras, ...(sameDates ? {} : stayPeriod(s.checkin, s.checkout)) });
+  };
+  const input = "w-full rounded-xl border px-3 py-2.5 text-[16px] bg-white";
+  const label = (text, field) => (
+    <label className="block">
+      <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>{text}</span>
+      {field}
+    </label>
+  );
+  return (
+    <Modal title="Modifier le séjour" onClose={onClose}>
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-2">
+          {Object.entries(PLACES).map(([id, name]) => (
+            <button key={id} onClick={() => set("place")(id)} className="rounded-xl py-2.5 text-sm font-semibold" style={{ background: s.place === id ? COLORS.ink : COLORS.canvas, color: s.place === id ? "white" : COLORS.ink }}>{name}</button>
+          ))}
+        </div>
+        {label("Nom", <input value={s.name} onChange={(e) => set("name")(e.target.value)} className={input} style={{ borderColor: COLORS.line }} />)}
+        <div>
+          {label("Téléphone", <input type="tel" value={s.phone || ""} onChange={(e) => set("phone")(e.target.value)} className={input} style={{ borderColor: COLORS.line }} />)}
+          <PhoneLinks phone={s.phone} />
+        </div>
+        <DateField label="Arrivée" value={s.checkin} onChange={(v) => setS((x) => ({ ...x, checkin: v, checkout: v && x.checkout <= v ? addDays(v, 1) : x.checkout }))} />
+        <DateField label="Départ" value={s.checkout} onChange={set("checkout")} />
+        <div className="grid grid-cols-2 gap-2">
+          {label("Tarif (€)", <input inputMode="decimal" value={s.price} onChange={(e) => set("price")(e.target.value)} className={input} style={{ borderColor: COLORS.line }} />)}
+          <Select label="Séjour payé par" value={s.origin} onChange={set("origin")} options={ORIGINS} />
+          {EXTRAS.map(([k, text]) => <React.Fragment key={k}>{label(`${text} (€)`, <input inputMode="decimal" value={s[k]} onChange={(e) => set(k)(e.target.value)} className={input} style={{ borderColor: COLORS.line }} />)}</React.Fragment>)}
+          <Select label="Voyageurs" value={s.guests} onChange={(v) => set("guests")(Number(v))} options={GUEST_OPTIONS} />
+          <Select label="Suppléments payés par" value={s.extrasBy} onChange={set("extrasBy")} options={ORIGINS} />
+        </div>
+        {label("Note", <input value={s.note || ""} onChange={(e) => set("note")(e.target.value)} className={input} style={{ borderColor: COLORS.line }} />)}
+        {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
+        <button onClick={submit} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>Enregistrer</button>
+        <button onClick={() => (confirmDelete ? onDelete(s.id) : setConfirmDelete(true))} className="w-full rounded-xl py-3 font-semibold" style={{ background: COLORS.departureSoft, color: COLORS.departure }}>
+          {confirmDelete ? "Toucher encore pour supprimer" : "Supprimer ce séjour"}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+const RATE_FIELDS = [["singlePrice", "single", "Lit simple (€)"], ["doublePrice", "double", "Lit double (€)"], ["towelPrice", "towel", "Lot serviettes (€)"]];
+function RatesCard({ rates, onSave }) {
+  const [v, setV] = useState(() => Object.fromEntries(RATE_FIELDS.map(([key, k]) => [key, amountText(rates[k])])));
+  const [msg, setMsg] = useState("");
+  const save = async () => {
+    const next = Object.fromEntries(RATE_FIELDS.map(([key]) => [key, amountOf(v[key])]));
+    if (!Object.values(next).every((n) => n !== null && n >= 0)) { setMsg("Vérifie les tarifs."); return; }
+    setMsg((await onSave(next)) ? "Enregistré. Les réservations déjà payées ne changent pas." : "Les tarifs n'ont pas pu être enregistrés.");
+  };
+  return (
+    <div className="rounded-2xl p-4 mb-4" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+      <p className="text-sm font-semibold mb-2" style={{ color: COLORS.ink }}>Mes tarifs</p>
+      <div className="grid grid-cols-3 gap-2 mb-3 items-end">
+        {RATE_FIELDS.map(([key, , label]) => (
+          <label key={key} className="block">
+            <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>{label}</span>
+            <input inputMode="decimal" value={v[key]} onChange={(e) => { const value = e.target.value; setV((x) => ({ ...x, [key]: value })); setMsg(""); }} className="w-full rounded-xl border px-3 py-2.5 text-[16px] bg-white" style={{ borderColor: COLORS.line, color: COLORS.ink }} />
+          </label>
+        ))}
+      </div>
+      <button onClick={save} className="w-full rounded-xl py-2.5 text-sm font-semibold" style={{ background: COLORS.canvas, color: COLORS.ink }}>Enregistrer mes tarifs</button>
+      {msg && <p className="text-sm mt-2" style={{ color: COLORS.inkSoft }}>{msg}</p>}
+    </div>
+  );
+}
+
+function RevenusTab({ data, links, reservations, onChange, onNew, onOpenReservation, onPlan, rates, onSaveRates }) {
+  const stays = links.stays, history = data.history || {};
+  const thisYear = new Date().getFullYear();
+  const [year, setYear] = useState(thisYear);
+  const [place, setPlace] = useState("tout");
+  const [openMonth, setOpenMonth] = useState(null);
+  const [form, setForm] = useState(null); // séjour de l'historique en cours de modification
+  const [status, setStatus] = useState(null);
+  const fileRef = useRef(null);
+
+  const importFile = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const next = readRevenueFile(await file.text());
+      // On complète : ce qui a déjà été saisi dans l'appli est gardé.
+      const saved = await onChange((d) => {
+        const kept = d.stays || [];
+        const known = new Set(kept.flatMap((x) => [x.id, `${x.place} ${x.checkin} ${x.checkout}`]));
+        return { stays: [...kept, ...next.stays.filter((x) => !known.has(x.id) && !known.has(`${x.place} ${x.checkin} ${x.checkout}`))], history: next.history };
+      });
+      setStatus(saved ? { ok: true, msg: `${next.stays.length} séjours importés.` } : { ok: false, msg: "L'import n'a pas pu être enregistré." });
+    } catch (err) { setStatus({ ok: false, msg: err.message }); }
+  };
+  const picker = <input ref={fileRef} type="file" accept=".json,application/json" onChange={importFile} className="hidden" />;
+  const statusLine = status && <p className="text-sm rounded-xl p-3 mb-3" style={{ background: status.ok ? COLORS.arrivalSoft : COLORS.departureSoft, color: status.ok ? COLORS.arrival : COLORS.departure }}>{status.msg}</p>;
+  const card = { background: COLORS.surface, border: `1px solid ${COLORS.line}` };
+
+  const save = ({ linked, ...stay }) => {
+    onChange((d) => ({ ...d, stays: (d.stays || []).map((x) => (x.id === stay.id ? stay : x)) }));
+    setYear(stay.year);
+    setOpenMonth(stay.month);
+    if (place !== "tout") setPlace(stay.place);
+    setForm(null);
+  };
+  const remove = (id) => {
+    onChange((d) => ({ ...d, stays: (d.stays || []).filter((x) => x.id !== id) }));
+    setForm(null);
+  };
+  const formModal = form && <StayForm initial={form} onSave={save} onDelete={remove} onClose={() => setForm(null)} />;
+
+  // Un séjour s'ouvre là où il se gère : planning s'il y est, ou s'il est encore à venir ; sinon historique.
+  const openStay = (s) => {
+    const booked = s.linked && reservations.find((x) => x.id === s.rid);
+    if (booked) onOpenReservation(booked);
+    else if (s.checkout >= todayISO()) onPlan(s);
+    else setForm(s);
+  };
+  const recent = addDays(todayISO(), -60);
+  const missing = reservations
+    .filter((x) => x.checkin >= recent)
+    .filter((x) => { const s = links.byReservation.get(x.id); return !s || s.price === null; })
+    .sort((a, b) => a.checkin.localeCompare(b.checkin));
+  const toPlan = stays.filter((s) => !s.linked && s.checkin >= todayISO());
+
+  if (!stays.length && !Object.keys(history).length) {
+    return (
+      <div className="px-4 pt-4">
+        {picker}{statusLine}
+        <div className="rounded-2xl p-5 text-center" style={card}>
+          <p className="font-semibold mb-1" style={{ color: COLORS.ink }}>Aucun revenu enregistré</p>
+          <p className="text-sm mb-4" style={{ color: COLORS.inkSoft }}>Importe le fichier revenus-charmes.json, ou ajoute une première réservation.</p>
+          <button onClick={() => fileRef.current.click()} className="w-full rounded-xl py-3 font-semibold text-white mb-2" style={{ background: COLORS.ink }}>Importer le fichier</button>
+          <button onClick={onNew} className="w-full rounded-xl py-3 font-semibold" style={{ background: COLORS.canvas, color: COLORS.ink }}>Ajouter une réservation</button>
+        </div>
+        {formModal}
+      </div>
+    );
+  }
+
+  const years = [...new Set([thisYear, ...stays.map((s) => s.year), ...Object.keys(history).map(Number)])].sort((a, b) => b - a);
+  const inPlace = (s) => place === "tout" || s.place === place;
+  const list = stays.filter((s) => s.year === year && inPlace(s));
+  const old = !stays.some((s) => s.year === year) ? history[year] : null;
+  const yearTotal = (y) => {
+    if (stays.some((s) => s.year === y)) return stays.filter((s) => s.year === y && inPlace(s)).reduce((t, s) => t + stayTotal(s), 0);
+    return history[y] ? history[y].total : 0;
+  };
+  const total = yearTotal(year), previous = yearTotal(year - 1);
+  const nights = list.reduce((t, s) => t + diffNights(s.checkin, s.checkout), 0);
+  const byExtra = EXTRAS.map(([k, label]) => [label, list.reduce((t, s) => t + (Number(s[k]) || 0), 0)]).filter(([, v]) => v);
+
+  // Nuits réellement occupées dans l'année, même pour un séjour à cheval sur deux années.
+  const busy = new Set();
+  stays.filter(inPlace).forEach((s) => { for (let d = s.checkin; d < s.checkout; d = addDays(d, 1)) busy.add(d); });
+  const daysIn = (y, m) => new Date(y, m, 0).getDate();
+  const busyIn = (prefix) => [...busy].filter((d) => d.startsWith(prefix)).length;
+  const yearRate = Math.round((busyIn(`${year}-`) / (daysIn(year, 2) === 29 ? 366 : 365)) * 100);
+
+  const months = MOIS.map((name, i) => {
+    const mine = list.filter((s) => s.month === i + 1).sort((a, b) => a.checkin.localeCompare(b.checkin));
+    return {
+      name, n: i + 1, stays: mine,
+      total: old ? (old.months ? old.months[i] : 0) : mine.reduce((t, s) => t + stayTotal(s), 0),
+      rate: old ? null : Math.round((busyIn(`${year}-${pad(i + 1)}`) / daysIn(year, i + 1)) * 100),
+    };
+  });
+  const top = Math.max(1, ...months.map((m) => m.total));
+  const withExtras = list.filter((s) => extrasOf(s) > 0);
+  const extrasPaid = {};
+  withExtras.forEach((s) => { const by = s.extrasBy || s.origin; extrasPaid[by] = (extrasPaid[by] || 0) + extrasOf(s); });
+  // Le séjour et ses suppléments peuvent être payés de deux façons différentes.
+  const paid = {};
+  list.forEach((s) => {
+    paid[s.origin] = (paid[s.origin] || 0) + (Number(s.price) || 0);
+    const by = s.extrasBy || s.origin;
+    paid[by] = (paid[by] || 0) + extrasOf(s);
+  });
+  const origins = ORIGINS.map((o) => [o, paid[o] || 0]).filter(([, v]) => v);
+  const allYears = [...years].reverse().map((y) => [y, yearTotal(y)]);
+  const topYear = Math.max(1, ...allYears.map(([, v]) => v));
+  const change = previous && total && year <= thisYear ? Math.round((total / previous - 1) * 100) : null;
+  const tile = (label, value) => (
+    <div className="rounded-2xl p-3" style={card}>
+      <p className="text-xs" style={{ color: COLORS.inkSoft }}>{label}</p>
+      <p className="text-lg font-semibold" style={{ color: COLORS.ink }}>{value}</p>
+    </div>
+  );
+
+  return (
+    <div className="px-4 pb-6 pt-2">
+      {picker}{statusLine}
+      <div className="flex gap-2 overflow-x-auto pb-2 mb-2">
+        {years.map((y) => (
+          <button key={y} onClick={() => { setYear(y); setOpenMonth(null); }} className="shrink-0 rounded-full px-4 py-2 text-sm font-semibold" style={{ background: y === year ? COLORS.ink : COLORS.surface, color: y === year ? "white" : COLORS.ink }}>{y}</button>
+        ))}
+      </div>
+      {!old && (
+        <div className="grid grid-cols-3 gap-1 rounded-xl p-1 mb-3" style={{ background: COLORS.occupied }}>
+          {[["tout", "Tout"], ...Object.entries(PLACES)].map(([id, name]) => (
+            <button key={id} onClick={() => setPlace(id)} className="rounded-lg py-2 text-sm font-semibold" style={{ background: place === id ? COLORS.surface : "transparent", color: COLORS.ink }}>{name}</button>
+          ))}
+        </div>
+      )}
+
+      <div className="rounded-2xl p-4 mb-3" style={card}>
+        <p className="text-xs font-semibold" style={{ color: COLORS.inkSoft }}>{year > thisYear ? `Déjà réservé pour ${year}` : `Revenus ${year}`}</p>
+        <p className="text-3xl font-semibold" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>{eur(total)}</p>
+        {change !== null && <p className="text-sm mt-1" style={{ color: change >= 0 ? COLORS.arrival : COLORS.departure }}>{change >= 0 ? "+" : "−"}{Math.abs(change)} % par rapport à {year - 1}</p>}
+      </div>
+
+      {!old && list.length > 0 && (
+        <>
+          <div className="grid grid-cols-2 gap-2 mb-3">
+            {tile("Séjours", list.length)}
+            {tile("Nuits occupées", `${yearRate} %`)}
+            {tile("Moyenne par nuit", eur(nights ? total / nights : 0, 0))}
+            {tile("Moyenne par séjour", eur(total / list.length, 0))}
+          </div>
+          <div className="rounded-2xl p-4 mb-3" style={card}>
+            {origins.map(([o, v]) => <div key={o} className="flex justify-between text-sm py-0.5" style={{ color: COLORS.ink }}><span>{o}</span><span className="font-semibold">{eur(v)}</span></div>)}
+          </div>
+          <div className="rounded-2xl p-4 mb-3" style={card}>
+            <div className="flex justify-between items-baseline" style={{ color: COLORS.ink }}><span className="text-sm font-semibold">Ventes complémentaires</span><span className="text-lg font-semibold">{eur(byExtra.reduce((t, [, v]) => t + v, 0))}</span></div>
+            <p className="text-xs mb-2" style={{ color: COLORS.inkSoft }}>{withExtras.length} séjour{withExtras.length > 1 ? "s" : ""} sur {list.length}, en plus des locations. Déjà compté dans le total.</p>
+            {byExtra.map(([label, v]) => (
+              <div key={label} className="flex justify-between gap-2 text-sm py-0.5" style={{ color: COLORS.ink }}><span>{label}</span><span>{eur(v)}</span></div>
+            ))}
+            {withExtras.length > 0 && <div className="my-2" style={{ height: 1, background: COLORS.line }} />}
+            {Object.entries(extrasPaid).map(([by, v]) => (
+              <div key={by} className="flex justify-between text-sm py-0.5" style={{ color: COLORS.inkSoft }}><span>Payé par {by}</span><span>{eur(v)}</span></div>
+            ))}
+          </div>
+        </>
+      )}
+
+      <button onClick={onNew} className="w-full flex items-center justify-center gap-2 rounded-xl py-3 font-semibold text-white mb-4" style={{ background: COLORS.ink }}>
+        <Plus size={16} color="white" /> Ajouter une réservation
+      </button>
+
+      {missing.length > 0 && (
+        <div className="rounded-2xl p-4 mb-4" style={{ background: COLORS.amberSoft }}>
+          <p className="font-semibold text-sm mb-2" style={{ color: COLORS.ink }}>Montant à compléter ({missing.length})</p>
+          {missing.map((x) => (
+            <button key={x.id} onClick={() => onOpenReservation(x)} className="w-full flex items-center justify-between rounded-xl px-3 py-2.5 mb-1.5 text-sm" style={{ background: COLORS.surface, color: COLORS.ink }}>
+              <span>{fmtDateShort(x.checkin)} → {fmtDateShort(x.checkout)} {x.checkout.slice(0, 4)}</span><ChevronRight size={16} color={COLORS.inkSoft} />
+            </button>
+          ))}
+        </div>
+      )}
+      {toPlan.length > 0 && (
+        <div className="rounded-2xl p-4 mb-4" style={{ background: COLORS.amberSoft }}>
+          <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>Pas encore dans le planning ({toPlan.length})</p>
+          <p className="text-xs mb-2" style={{ color: COLORS.inkSoft }}>Touche un séjour pour choisir les lits et l'ajouter au planning.</p>
+          {[...toPlan].sort((a, b) => a.checkin.localeCompare(b.checkin)).map((x) => (
+            <button key={x.id} onClick={() => onPlan(x)} className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 mb-1.5 text-sm" style={{ background: COLORS.surface, color: COLORS.ink }}>
+              <span className="min-w-0 truncate text-left">{x.name}</span><span className="shrink-0" style={{ color: COLORS.inkSoft }}>{fmtDateShort(x.checkin)} {x.checkin.slice(0, 4)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {old && !old.months ? (
+        <p className="text-sm mb-4" style={{ color: COLORS.inkSoft }}>Pour {year}, seul le total de l'année est connu.</p>
+      ) : (
+        <>
+          <h3 className="text-lg font-semibold mb-1" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Mois par mois</h3>
+          {!old && <p className="text-xs mb-2" style={{ color: COLORS.inkSoft }}>Montant et nuits occupées. Touche un mois pour voir ses séjours.</p>}
+          <div className="rounded-2xl px-3 py-1 mb-4" style={card}>
+            {months.map((m) => (
+              <div key={m.n} style={{ borderTop: m.n > 1 ? `1px solid ${COLORS.line}` : "none" }}>
+                <button disabled={!m.stays.length} onClick={() => setOpenMonth(openMonth === m.n ? null : m.n)} className="w-full text-left py-2.5">
+                  <div className="flex items-baseline justify-between text-sm">
+                    <span className="font-semibold" style={{ color: COLORS.ink }}>{m.name}{m.stays.length > 0 && <span style={{ color: COLORS.inkSoft }}> {openMonth === m.n ? "▾" : "▸"}</span>}</span>
+                    <span style={{ color: COLORS.ink }}>{eur(m.total)}{m.rate !== null && <span className="inline-block text-right text-xs" style={{ color: COLORS.inkSoft, width: 44 }}>{m.rate} %</span>}</span>
+                  </div>
+                  <div className="mt-1.5 rounded-full" style={{ height: 6, background: COLORS.canvas }}>
+                    <div className="rounded-full" style={{ height: 6, width: `${(m.total / top) * 100}%`, background: COLORS.arrival }} />
+                  </div>
+                </button>
+                {openMonth === m.n && m.stays.map((s) => (
+                  <button key={s.id} onClick={() => openStay(s)} className="w-full text-left flex items-center justify-between gap-2 rounded-xl p-2.5 mb-1.5" style={{ background: COLORS.canvas }}>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-semibold truncate" style={{ color: COLORS.ink }}>{s.name || "Client à compléter"}</span>
+                      <span className="block text-xs" style={{ color: COLORS.inkSoft }}>{fmtDateShort(s.checkin)} → {fmtDateShort(s.checkout)} · {PLACES[s.place]} · {s.origin}</span>
+                      {s.note && <span className="block text-xs" style={{ color: COLORS.departure }}>{s.note}</span>}
+                    </span>
+                    <span className="shrink-0 text-sm font-semibold" style={{ color: COLORS.ink }}>{eur(stayTotal(s))}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      <h3 className="text-lg font-semibold mb-2" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Année par année</h3>
+      <div className="rounded-2xl p-4 mb-4 space-y-3" style={card}>
+        {allYears.map(([y, v]) => (
+          <div key={y}>
+            <div className="flex justify-between text-sm" style={{ color: COLORS.ink }}><span className="font-semibold">{y}{y > thisYear ? " (réservé)" : ""}</span><span>{eur(v)}</span></div>
+            <div className="mt-1 rounded-full" style={{ height: 6, background: COLORS.canvas }}>
+              <div className="rounded-full" style={{ height: 6, width: `${(v / topYear) * 100}%`, background: y > thisYear ? COLORS.amber : COLORS.arrival }} />
+            </div>
+          </div>
+        ))}
+      </div>
+      <RatesCard rates={rates} onSave={onSaveRates} />
+      {!Object.keys(history).length && (
+        <button onClick={() => fileRef.current.click()} className="w-full rounded-xl py-3 text-sm font-semibold" style={{ background: COLORS.surface, color: COLORS.inkSoft }}>Importer mon historique</button>
+      )}
+      {formModal}
+    </div>
+  );
+}
+
+/* ============================================================
    APP
    ============================================================ */
 function App() {
@@ -2012,6 +2546,7 @@ function App() {
   const [notice, setNotice] = useState("");
   const [showOwnerLogin, setShowOwnerLogin] = useState(false);
   const [employees, setEmployees] = useState([]);
+  const [revenues, setRevenues] = useState(OWNER_DEFAULTS["revenues"]);
   const [legacyProfiles, setLegacyProfiles] = useState([]);
   const [showEmployeeManager, setShowEmployeeManager] = useState(false);
 
@@ -2023,6 +2558,7 @@ function App() {
   const [observations, setObservations] = useState([]);
   const [quota, setQuota] = useState(20);
   const [icsUrl, setIcsUrl] = useState("");
+  const [rates, setRates] = useState(() => feeRates({}));
   const [pushUrl, setPushUrl] = useState("");
   const [showNotifications, setShowNotifications] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -2030,6 +2566,7 @@ function App() {
   const [openReservation, setOpenReservation] = useState(null);
   const [editReservation, setEditReservation] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const [stayToPlan, setStayToPlan] = useState(null); // séjour payé, pas encore dans le planning
   const [dayList, setDayList] = useState(null);
   const [showImport, setShowImport] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -2076,7 +2613,8 @@ function App() {
     else if (key === "todo-list") setTodos(value);
     else if (key === "observations") setObservations(value);
     else if (key === "employees") setLegacyProfiles(value);
-    else if (key === "owner-settings") setIcsUrl(value.icsUrl ?? "");
+    else if (key === "revenues") setRevenues(value);
+    else if (key === "owner-settings") { setIcsUrl(value.icsUrl ?? ""); setRates(feeRates(value)); }
     else if (key === "settings") {
       setQuota(value.quota ?? 20);
       setPushUrl(value.pushUrl ?? "");
@@ -2156,7 +2694,7 @@ function App() {
       setReady(false);
       setLoadError("");
       setTab("planning");
-      setOpenReservation(null); setEditReservation(null); setShowAddForm(false); setDayList(null);
+      setOpenReservation(null); setEditReservation(null); setShowAddForm(false); setStayToPlan(null); setDayList(null);
       setShowImport(false); setShowEmployeeManager(false); setShowNotifications(false);
     };
   }, [show, identity]);
@@ -2233,8 +2771,22 @@ function App() {
     .then(() => changeShared("push-subscriptions", [], (list) => list.filter((x) => x.who !== id)))
     .catch((e) => reportSyncError("suppression du profil", e));
 
-  const saveReservation = (r) => {
+  const links = useMemo(() => linkStays(revenues.stays || [], reservations), [revenues, reservations]);
+  const closeForm = () => { setShowAddForm(false); setEditReservation(null); setStayToPlan(null); };
+
+  // Un seul formulaire, deux endroits : le planning d'un côté, l'argent de l'autre.
+  const saveReservation = (r, own, stay) => {
     const base = editReservation;
+    if (stay || own.name || own.phone || own.note || own.price !== null || extrasOf(own)) {
+      const id = stay ? stay.id : uid();
+      change("revenues", (d) => {
+        const list = d.stays || [];
+        const old = list.find((x) => x.id === id);
+        const sameDates = old && old.checkin === r.checkin && old.checkout === r.checkout;
+        const next = { ...old, ...own, id, rid: r.id, guests: r.guests, checkin: r.checkin, checkout: r.checkout, ...(sameDates ? {} : stayPeriod(r.checkin, r.checkout)) };
+        return { ...d, stays: old ? list.map((x) => (x.id === id ? next : x)) : [...list, next] };
+      });
+    }
     if (!base) {
       change("reservations", (list) => (list.some((x) => x.id === r.id) ? list : [...list, r]));
     } else {
@@ -2244,13 +2796,14 @@ function App() {
       if (!reservations.some((x) => x.id === r.id)) reportSyncError("réservation", "elle vient d'être supprimée par quelqu'un d'autre.");
       change("reservations", (list) => list.map((x) => (x.id === r.id ? { ...x, ...patch } : x)));
     }
-    setEditReservation(null);
-    setShowAddForm(false);
+    closeForm();
     setOpenReservation(null);
   };
   const deleteReservation = (id) => {
+    const stay = links.byReservation.get(id);
+    if (stay) change("revenues", (d) => ({ ...d, stays: (d.stays || []).filter((x) => x.id !== stay.id) }));
     removeFrom("reservations")(id);
-    setEditReservation(null);
+    closeForm();
     setOpenReservation(null);
   };
   const applyShiftUpdate = (id, patch) => {
@@ -2283,6 +2836,7 @@ function App() {
     { id: "indispo", label: "Indispo", icon: CalendarOff },
     { id: "divers", label: "Divers", icon: ShoppingCart },
     { id: "afaire", label: "À faire", icon: CheckCircle2 },
+    ...(role === "admin" ? [{ id: "revenus", label: "Revenus", icon: Euro }] : []),
   ];
 
   if (identity ? !ready : !authChecked) {
@@ -2314,6 +2868,7 @@ function App() {
   }
 
   return (
+    <OwnerInfo.Provider value={role === "admin" ? links.byReservation : null}>
     <div className="min-h-screen flex flex-col" style={{ background: COLORS.canvas, fontFamily: "Inter, sans-serif" }}>
       <header className="flex items-center justify-between px-4 pt-5 pb-3">
         <div>
@@ -2407,6 +2962,20 @@ function App() {
           />
         )}
 
+        {tab === "revenus" && role === "admin" && (
+          <RevenusTab
+            data={revenues}
+            links={links}
+            reservations={reservations}
+            onChange={(fn) => change("revenues", fn)}
+            onNew={() => setShowAddForm(true)}
+            onOpenReservation={setEditReservation}
+            onPlan={setStayToPlan}
+            rates={rates}
+            onSaveRates={(v) => change("owner-settings", (o) => ({ ...o, ...v }))}
+          />
+        )}
+
         {tab === "divers" && (
           <DiversTab
             canDelete={role === "admin"}
@@ -2429,11 +2998,11 @@ function App() {
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className="flex-1 flex flex-col items-center gap-1 py-2.5"
+              className="flex-1 min-w-0 flex flex-col items-center gap-1 py-2.5"
               style={{ color: active ? COLORS.amber : COLORS.inkSoft }}
             >
               <Icon size={20} />
-              <span className="text-[10px] font-semibold">{t.label}</span>
+              <span className="font-semibold" style={{ fontSize: tabs.length > 6 ? 9 : 10 }}>{t.label}</span>
             </button>
           );
         })}
@@ -2469,12 +3038,14 @@ function App() {
         />
       )}
 
-      {(showAddForm || editReservation) && role === "admin" && (
+      {(showAddForm || editReservation || stayToPlan) && role === "admin" && (
         <ReservationForm
           initial={editReservation}
+          rates={rates}
+          stay={editReservation ? links.byReservation.get(editReservation.id) : stayToPlan}
           onSave={saveReservation}
           onDelete={deleteReservation}
-          onClose={() => { setShowAddForm(false); setEditReservation(null); }}
+          onClose={closeForm}
         />
       )}
 
@@ -2503,6 +3074,7 @@ function App() {
         />
       )}
     </div>
+    </OwnerInfo.Provider>
   );
 }
 
