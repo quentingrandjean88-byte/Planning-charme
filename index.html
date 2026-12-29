@@ -212,7 +212,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-29-nombre-lits";
+const APP_VERSION = "2026-12-29-sous-total";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -989,10 +989,14 @@ function ReservationForm({ initial, stay, rates: today, onSave, onDelete, onClos
                 </div>
               );
             })}
+            <div className="flex items-center justify-between py-3 text-sm font-semibold" style={{ borderTop: `2px solid ${COLORS.line}`, color: COLORS.ink }}>
+              <span>Total ventes complémentaires</span>
+              <span>{eur(EXTRAS.reduce((t, [k]) => t + (amountOf(mine[k]) || 0), 0))}</span>
+            </div>
           </div>
           <Select label="Ventes complémentaires payées par" value={mine.extrasBy} onChange={setOwn("extrasBy")} options={ORIGINS} />
           <div className="flex items-center justify-between rounded-xl px-3 py-2.5" style={{ background: COLORS.surface, color: COLORS.ink }}>
-            <span className="text-sm">Total</span>
+            <span className="text-sm font-semibold">Total de la réservation</span>
             <span className="font-semibold">{eur(["price", ...EXTRAS.map(([k]) => k)].reduce((t, k) => t + (amountOf(mine[k]) || 0), 0))}</span>
           </div>
           <Select label="Logement" value={PLACES[mine.place]} onChange={(v) => setOwn("place")(v === PLACES.appart ? "appart" : "maison")} options={Object.values(PLACES)} />
@@ -1144,10 +1148,22 @@ function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, 
         <div className={`rounded-xl ${compact ? "p-2 text-xs" : "p-3 text-sm"}`} style={{ background: COLORS.surface, border: `1px dashed ${COLORS.line}`, color: COLORS.ink }}>
           <p className="flex items-center gap-1 text-xs mb-1" style={{ color: COLORS.inkSoft }}><Lock size={11} color={COLORS.inkSoft} /> Toi seul</p>
           <p className="font-semibold">{(stay && stay.name) || "Client à compléter"}</p>
-          <p>{stay && stay.price !== null ? eur(stayTotal(stay)) : "Montant à compléter"}{stay ? ` · ${PLACES[stay.place]}` : ""}</p>
-          {stay && stay.price !== null && <p style={{ color: COLORS.inkSoft }}>Séjour : {stay.origin}{extrasOf(stay) ? ` · Suppléments ${eur(extrasOf(stay))} : ${stay.extrasBy || stay.origin}` : ""}</p>}
-          {stay && EXTRAS.filter(([k]) => Number(stay[k]) > 0).map(([k, label]) => <p key={k} style={{ color: COLORS.inkSoft }}>{label} : {eur(stay[k])}</p>)}
           {stay && stay.phone && <p>{stay.phone}</p>}
+          {(!stay || stay.price === null) && <p>Montant à compléter</p>}
+          {stay && (() => {
+            const line = (label, value, strong) => (
+              <div key={label} className={`flex justify-between gap-2 ${strong ? "font-semibold" : ""}`} style={{ color: strong ? COLORS.ink : COLORS.inkSoft }}><span>{label}</span><span className="shrink-0">{eur(value)}</span></div>
+            );
+            const extras = EXTRAS.filter(([k]) => Number(stay[k]) > 0);
+            return (
+              <div className="mt-1.5">
+                {stay.price !== null && line(`Séjour (${stay.origin})`, stay.price)}
+                {extras.map(([k, label]) => line(label, stay[k]))}
+                {extras.length > 0 && line(`Ventes complémentaires (${stay.extrasBy || stay.origin})`, extrasOf(stay), true)}
+                <div className="mt-1 pt-1" style={{ borderTop: `1px solid ${COLORS.line}` }}>{line(`Total · ${PLACES[stay.place]}`, stayTotal(stay), true)}</div>
+              </div>
+            );
+          })()}
           {stay && stay.note && <p style={{ color: COLORS.departure }}>{stay.note}</p>}
           {stay && <PhoneLinks phone={stay.phone} />}
         </div>
