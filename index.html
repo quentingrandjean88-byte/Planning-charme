@@ -21,6 +21,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.4/babel.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
 <style>
   html, body { margin: 0; padding: 0; background: #ECEAE2; }
   #root { min-height: 100vh; }
@@ -207,7 +208,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-29-notifications";
+const APP_VERSION = "2026-12-29-securite";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -382,11 +383,16 @@ const SHARED_DEFAULTS = {
   "reservations": [],
   "unavailabilities": [],
   "shopping-list": [],
-  "settings": { quota: 20, pin: null, icsUrl: "", pushUrl: "" },
-  "employees": [],
+  "settings": { quota: 20, pushUrl: "" },
   "observations": [],
   "todo-list": [],
 };
+// Réservé au propriétaire : les règles Firebase en refusent la lecture aux collaborateurs.
+const OWNER_DEFAULTS = {
+  "owner-settings": { icsUrl: "" },
+  "employees": [], // anciens profils, à recréer avec un vrai compte
+};
+const ALL_DEFAULTS = { ...SHARED_DEFAULTS, ...OWNER_DEFAULTS };
 const cloneData = (v) => JSON.parse(JSON.stringify(v));
 const readSnap = (snap, fallback) => {
   const data = snap.exists ? snap.data() : null;
@@ -400,7 +406,7 @@ function watchShared(key, onValue, onFail) {
     (snap) => {
       // Hors connexion, "absent" veut dire "pas encore reçu", pas "vide".
       if (!snap.exists && snap.metadata.fromCache) return;
-      try { onValue(readSnap(snap, SHARED_DEFAULTS[key])); } catch (e) { onFail(e); }
+      try { onValue(readSnap(snap, ALL_DEFAULTS[key])); } catch (e) { onFail(e); }
     },
     onFail
   );
@@ -419,6 +425,78 @@ async function changeShared(key, fallback, change) {
 }
 
 /* ============================================================
+   COMPTES (Firebase Authentication)
+   Aucun code n'est stocké dans la base : c'est Firebase qui vérifie.
+   ============================================================ */
+const getAuth = () => window.firebase.auth();
+const members = () => getDb().collection("members");
+const MIN_CODE = 6;
+const pseudoToEmail = (pseudo) => {
+  const slug = pseudo.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug ? `${slug}@les-charmes-de-saint-leo.firebaseapp.com` : null;
+};
+function authMessage(e) {
+  const code = (e && e.code) || "";
+  if (/invalid-credential|wrong-password|user-not-found|invalid-login|invalid-email/.test(code)) return "Identifiant ou code incorrect.";
+  if (/too-many-requests/.test(code)) return "Trop d'essais : attends quelques minutes avant de réessayer.";
+  if (/network/.test(code)) return "Pas de connexion internet.";
+  if (/operation-not-allowed/.test(code)) return "La connexion par e-mail n'est pas encore activée dans Firebase.";
+  return (e && e.message) || String(e);
+}
+async function signIn(email, secret, remember) {
+  const P = window.firebase.auth.Auth.Persistence;
+  await getAuth().setPersistence(remember ? P.LOCAL : P.SESSION);
+  await getAuth().signInWithEmailAndPassword(email, secret);
+}
+
+// Retrouve le profil du compte connecté. Sans profil, seul le propriétaire
+// (reconnu par les règles Firebase) a le droit de créer le sien.
+async function loadProfile(uid) {
+  const ref = members().doc(uid);
+  const snap = await ref.get();
+  if (snap.exists) return snap.data();
+  const owner = { role: "owner", pseudo: "Propriétaire" };
+  try { await ref.set(owner); }
+  catch (e) {
+    if (e && e.code === "permission-denied") return null;
+    throw e;
+  }
+  return owner;
+}
+
+// Retire les anciens codes de la base et met le lien Airbnb à l'abri. Sans effet ensuite.
+async function moveSecrets() {
+  const old = readSnap(await getDb().collection("app-data").doc("settings").get(), {});
+  if (old.icsUrl) await changeShared("owner-settings", OWNER_DEFAULTS["owner-settings"], (o) => ({ ...o, icsUrl: o.icsUrl || old.icsUrl }));
+  await changeShared("settings", SHARED_DEFAULTS["settings"], ({ pin, icsUrl, ...rest }) => rest);
+  await changeShared("employees", [], (list) => list.map(({ pin, ...rest }) => rest));
+  // Les téléphones sans profil actuel ne reçoivent plus de notifications.
+  const active = new Set((await members().get()).docs.map((d) => d.id));
+  await changeShared("push-subscriptions", [], (list) => list.filter((x) => x.who === "admin" || active.has(x.who)));
+}
+
+// Crée le compte d'un collaborateur sans déconnecter le propriétaire.
+async function createMember(pseudo, code) {
+  const email = pseudoToEmail(pseudo);
+  if (!email) throw new Error("Ce prénom ne contient aucune lettre utilisable.");
+  const side = window.firebase.initializeApp(window.firebase.app().options, `creation-${Date.now()}`);
+  try {
+    await side.auth().setPersistence(window.firebase.auth.Auth.Persistence.NONE);
+    let cred;
+    try { cred = await side.auth().createUserWithEmailAndPassword(email, code); }
+    catch (e) {
+      if (!e || e.code !== "auth/email-already-in-use") throw e;
+      // Profil supprimé puis recréé : on le réactive si le code est le même.
+      try { cred = await side.auth().signInWithEmailAndPassword(email, code); }
+      catch (e2) { throw new Error("Ce prénom a déjà eu un compte avec un autre code. Remets l'ancien code, ou choisis un autre prénom."); }
+    }
+    await members().doc(cred.user.uid).set({ role: "employee", pseudo });
+  } finally {
+    await side.delete().catch(() => {});
+  }
+}
+
+/* ============================================================
    NOTIFICATIONS (bandeau + pastille)
    ============================================================ */
 const PUSH_PUBLIC_KEY = "BNeaMF_9KoKI9_ppddRoz6nw-X9OE1DG4lr1D6qoVNdMqh7REECdNkd2gvNbX4NrCAVK1ckrXA8aC8btI7A96kk";
@@ -432,6 +510,9 @@ const cleanPushUrl = (value) => {
   } catch (e) { return null; }
 };
 const whoAmI = (identity) => (identity.type === "admin" ? "admin" : identity.id);
+
+// Preuve d'identité jointe à chaque envoi, vérifiée par le service Cloudflare.
+const pushProof = async (identity) => ({ id: whoAmI(identity), token: await getAuth().currentUser.getIdToken() });
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").catch((e) => console.error("Notifications indisponibles :", e));
@@ -633,45 +714,47 @@ function Modal({ title, onClose, children }) {
 }
 
 /* ============================================================
-   PIN GATE (role switching)
+   CONNEXION DU PROPRIÉTAIRE
    ============================================================ */
-function PinModal({ onClose, onSuccess, expectedPin, allowSetup, title, subtitle }) {
-  const [pin, setPin] = useState("");
-  const [err, setErr] = useState("");
-  const submit = () => {
-    if (allowSetup && !expectedPin) {
-      if (pin.length !== 4) { setErr("Choisis un code à 4 chiffres."); return; }
-      onSuccess(pin);
-      return;
-    }
-    if (pin === expectedPin) onSuccess(pin);
-    else setErr("Code incorrect.");
+function OwnerLoginModal({ onClose }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!email.trim() || !password) { setMsg({ ok: false, text: "Indique ton e-mail et ton mot de passe." }); return; }
+    setBusy(true);
+    setMsg(null);
+    try { await signIn(email.trim(), password, remember); }
+    catch (err) { setMsg({ ok: false, text: authMessage(err) }); }
+    setBusy(false);
+  };
+  const forgot = async () => {
+    if (!email.trim()) { setMsg({ ok: false, text: "Indique d'abord ton e-mail." }); return; }
+    try {
+      await getAuth().sendPasswordResetEmail(email.trim());
+      setMsg({ ok: true, text: "Si ce compte existe, un e-mail pour changer le mot de passe vient de partir." });
+    } catch (err) { setMsg({ ok: false, text: authMessage(err) }); }
   };
   return (
-    <Modal title={title || (allowSetup && !expectedPin ? "Créer ton code propriétaire" : "Code propriétaire")} onClose={onClose}>
-      <p className="text-sm mb-3" style={{ color: COLORS.inkSoft }}>
-        {subtitle || (allowSetup && !expectedPin
-          ? "Ce code protège l'accès à l'espace propriétaire sur tous les appareils."
-          : "Entre le code à 4 chiffres pour passer en mode propriétaire.")}
-      </p>
-      <input
-        autoFocus
-        inputMode="numeric"
-        maxLength={4}
-        value={pin}
-        onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-        placeholder="••••"
-        className="w-full text-center tracking-[0.6em] text-2xl rounded-xl border px-3 py-3 mb-2 font-mono"
-        style={{ borderColor: COLORS.line }}
-      />
-      {err && <p className="text-sm mb-2" style={{ color: COLORS.departure }}>{err}</p>}
-      <button
-        onClick={submit}
-        className="w-full rounded-xl py-3 font-semibold text-white mt-2"
-        style={{ background: COLORS.ink }}
-      >
-        Valider
-      </button>
+    <Modal title="Espace propriétaire" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3">
+        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="E-mail" autoComplete="username" autoCapitalize="none"
+          className="w-full rounded-xl border px-3 py-3 text-[16px] bg-white" style={{ borderColor: COLORS.line }} />
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Mot de passe" autoComplete="current-password"
+          className="w-full rounded-xl border px-3 py-3 text-[16px] bg-white" style={{ borderColor: COLORS.line }} />
+        <label className="flex items-center gap-2 text-sm cursor-pointer" style={{ color: COLORS.inkSoft }}>
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="w-4 h-4" />
+          Rester connecté sur cet appareil
+        </label>
+        {msg && <p className="text-sm" style={{ color: msg.ok ? COLORS.arrival : COLORS.departure }}>{msg.text}</p>}
+        <button type="submit" disabled={busy} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink, opacity: busy ? 0.6 : 1 }}>
+          {busy ? "Connexion…" : "Se connecter"}
+        </button>
+        <button type="button" onClick={forgot} className="w-full text-sm py-1" style={{ color: COLORS.inkSoft }}>Mot de passe oublié</button>
+      </form>
     </Modal>
   );
 }
@@ -1531,20 +1614,26 @@ function ImportIcalModal({ onClose, onImport, savedUrl, onSaveUrl }) {
 /* ============================================================
    PROFILE CHOOSER (login screen)
    ============================================================ */
-function ProfileChooser({ onPickAdmin, onEmployeeLogin }) {
+function ProfileChooser({ onPickAdmin, notice }) {
   const [remember, setRemember] = useState(false);
   const [pseudo, setPseudo] = useState("");
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
-  const submit = () => {
-    if (!pseudo.trim() || code.length !== 4) { setErr("Indique ton prénom et ton code à 4 chiffres."); return; }
-    const e = onEmployeeLogin(pseudo, code, remember);
-    if (e) setErr(e);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    const email = pseudoToEmail(pseudo);
+    if (!email || code.length < MIN_CODE) { setErr(`Indique ton prénom et ton code (${MIN_CODE} chiffres minimum).`); return; }
+    setBusy(true);
+    setErr("");
+    try { await signIn(email, code, remember); }
+    catch (e) { setErr(authMessage(e)); }
+    setBusy(false);
   };
   return (
     <div className="min-h-screen flex flex-col items-center justify-center px-6" style={{ background: COLORS.canvas, fontFamily: "Inter, sans-serif" }}>
       <p className="text-xs font-semibold tracking-wide mb-1" style={{ color: COLORS.inkSoft }}>LES CHARMES DE SAINT LÉO</p>
       <h1 className="text-2xl font-semibold mb-8" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Qui es-tu ?</h1>
+      {notice && <p className="w-full max-w-xs text-sm rounded-xl p-3 mb-4" style={{ background: COLORS.departureSoft, color: COLORS.departure }}>{notice}</p>}
 
       <button
         onClick={onPickAdmin}
@@ -1556,7 +1645,7 @@ function ProfileChooser({ onPickAdmin, onEmployeeLogin }) {
         </div>
         <div className="text-left">
           <p className="font-semibold" style={{ color: COLORS.ink }}>Propriétaire</p>
-          <p className="text-xs" style={{ color: COLORS.inkSoft }}>Code d'accès requis</p>
+          <p className="text-xs" style={{ color: COLORS.inkSoft }}>E-mail et mot de passe</p>
         </div>
       </button>
 
@@ -1575,11 +1664,11 @@ function ProfileChooser({ onPickAdmin, onEmployeeLogin }) {
           <input
             type="password"
             inputMode="numeric"
-            maxLength={4}
+            maxLength={12}
             value={code}
-            onChange={(e) => { setCode(e.target.value.replace(/\D/g, "").slice(0, 4)); setErr(""); }}
+            onChange={(e) => { setCode(e.target.value.replace(/\D/g, "").slice(0, 12)); setErr(""); }}
             onKeyDown={(e) => e.key === "Enter" && submit()}
-            placeholder="Code à 4 chiffres"
+            placeholder="Ton code"
             autoComplete="off"
             className="w-full rounded-xl border px-3 py-2.5 text-[15px] bg-white"
             style={{ borderColor: COLORS.line }}
@@ -1589,8 +1678,8 @@ function ProfileChooser({ onPickAdmin, onEmployeeLogin }) {
             Se souvenir de moi
           </label>
           {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
-          <button onClick={submit} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
-            Se connecter
+          <button onClick={submit} disabled={busy} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink, opacity: busy ? 0.6 : 1 }}>
+            {busy ? "Connexion…" : "Se connecter"}
           </button>
         </div>
       </div>
@@ -1601,27 +1690,43 @@ function ProfileChooser({ onPickAdmin, onEmployeeLogin }) {
 /* ============================================================
    EMPLOYEE MANAGER (admin: create/delete cleaner profiles)
    ============================================================ */
-function EmployeeManagerModal({ employees, onAdd, onDelete, onClose }) {
+function EmployeeManagerModal({ employees, legacy, onAdd, onDelete, onDropLegacy, onClose }) {
   const [pseudo, setPseudo] = useState("");
   const [pin, setPin] = useState("");
   const [err, setErr] = useState("");
 
-  const submit = () => {
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
     if (!pseudo.trim()) { setErr("Indique un pseudo."); return; }
-    if (pin.length !== 4) { setErr("Le code doit faire 4 chiffres."); return; }
+    if (pin.length < MIN_CODE) { setErr(`Le code doit faire au moins ${MIN_CODE} chiffres.`); return; }
     if (employees.some((e) => e.pseudo.toLowerCase() === pseudo.trim().toLowerCase())) {
       setErr("Ce pseudo existe déjà."); return;
     }
-    onAdd({ id: uid(), pseudo: pseudo.trim(), pin });
-    setPseudo(""); setPin(""); setErr("");
+    setBusy(true);
+    setErr("");
+    try { await onAdd(pseudo.trim(), pin); setPseudo(""); setPin(""); }
+    catch (e) { setErr(authMessage(e)); }
+    setBusy(false);
   };
 
   return (
     <Modal title="Profils femmes de ménage" onClose={onClose}>
       <div className="space-y-3">
         <p className="text-sm" style={{ color: COLORS.inkSoft }}>
-          Chaque profil se connecte avec son pseudo et son code à 4 chiffres, indépendamment de ton code propriétaire.
+          Chaque profil se connecte avec son pseudo et son code (6 chiffres minimum). Note le code et donne-le-lui : il ne sera plus affiché ensuite.
         </p>
+
+        {legacy.length > 0 && (
+          <div className="rounded-xl p-3 space-y-2" style={{ background: COLORS.amberSoft }}>
+            <p className="text-xs font-semibold" style={{ color: COLORS.ink }}>Anciens profils à recréer avec un nouveau code</p>
+            {legacy.map((e) => (
+              <div key={e.id} className="flex items-center justify-between gap-2">
+                <button onClick={() => { setPseudo(e.pseudo); setErr(""); }} className="flex-1 text-left text-sm font-semibold underline" style={{ color: COLORS.ink }}>{e.pseudo}</button>
+                <button onClick={() => onDropLegacy(e.id)} aria-label={`Retirer ${e.pseudo}`} className="p-1.5"><X size={14} color={COLORS.inkSoft} /></button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {employees.length > 0 && (
           <div className="space-y-2">
@@ -1629,7 +1734,6 @@ function EmployeeManagerModal({ employees, onAdd, onDelete, onClose }) {
               <div key={e.id} className="flex items-center justify-between rounded-xl p-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
                 <div>
                   <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{e.pseudo}</p>
-                  <p className="text-xs font-mono" style={{ color: COLORS.inkSoft }}>Code : {e.pin}</p>
                   <p className="text-xs" style={{ color: COLORS.inkSoft }}>
                     Dernière connexion : {e.lastLogin
                       ? new Date(e.lastLogin).toLocaleString("fr-FR", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
@@ -1656,17 +1760,17 @@ function EmployeeManagerModal({ employees, onAdd, onDelete, onClose }) {
           />
           <input
             value={pin}
-            onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 12))}
             placeholder="Code"
             inputMode="numeric"
-            maxLength={4}
-            className="w-24 rounded-xl border px-3 py-2.5 text-[15px] bg-white text-center font-mono"
+            maxLength={12}
+            className="w-28 rounded-xl border px-3 py-2.5 text-[15px] bg-white text-center font-mono"
             style={{ borderColor: COLORS.line }}
           />
         </div>
         {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
-        <button onClick={submit} className="w-full flex items-center justify-center gap-2 rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>
-          <Plus size={16} /> Ajouter ce profil
+        <button onClick={submit} disabled={busy} className="w-full flex items-center justify-center gap-2 rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink, opacity: busy ? 0.6 : 1 }}>
+          <Plus size={16} /> {busy ? "Création…" : "Ajouter ce profil"}
         </button>
       </div>
     </Modal>
@@ -1777,7 +1881,7 @@ function DayDetailModal({ iso, reservations, items, observations, role, currentP
 /* ============================================================
    NOTIFICATIONS : réglages
    ============================================================ */
-function NotificationsModal({ identity, pin, pushUrl, onSaveUrl, onClose }) {
+function NotificationsModal({ identity, pushUrl, onSaveUrl, onClose }) {
   const isAdmin = identity.type === "admin";
   const [url, setUrl] = useState(pushUrl || "");
   const [on, setOn] = useState(false);
@@ -1820,7 +1924,7 @@ function NotificationsModal({ identity, pin, pushUrl, onSaveUrl, onClose }) {
   });
   const test = () => run(async () => {
     const endpoint = await registerPhone(identity);
-    const out = await sendPush(pushUrl, { id: whoAmI(identity), pin }, { title: "Test réussi", body: "Les notifications fonctionnent sur ce téléphone." }, endpoint);
+    const out = await sendPush(pushUrl, await pushProof(identity), { title: "Test réussi", body: "Les notifications fonctionnent sur ce téléphone." }, endpoint);
     if (!out.sent) throw new Error(`Envoi refusé (${(out.errors || []).join(", ") || "téléphone non reconnu"}).`);
     return "Test envoyé : le bandeau doit apparaître dans quelques secondes.";
   });
@@ -1904,10 +2008,11 @@ function App() {
   const [ready, setReady] = useState(false);
   const [syncError, setSyncError] = useState(null);
   const [identity, setIdentity] = useState(null); // null | {type:'admin'} | {type:'employee', id, pseudo}
-  const [adminPin, setAdminPin] = useState(null);
-  const [showOwnerPin, setShowOwnerPin] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [showOwnerLogin, setShowOwnerLogin] = useState(false);
   const [employees, setEmployees] = useState([]);
-  const [employeeLoginTarget, setEmployeeLoginTarget] = useState(null);
+  const [legacyProfiles, setLegacyProfiles] = useState([]);
   const [showEmployeeManager, setShowEmployeeManager] = useState(false);
 
   const [tab, setTab] = useState("planning");
@@ -1970,17 +2075,51 @@ function App() {
     else if (key === "shopping-list") setShopping(value);
     else if (key === "todo-list") setTodos(value);
     else if (key === "observations") setObservations(value);
-    else if (key === "employees") setEmployees(value);
+    else if (key === "employees") setLegacyProfiles(value);
+    else if (key === "owner-settings") setIcsUrl(value.icsUrl ?? "");
     else if (key === "settings") {
       setQuota(value.quota ?? 20);
-      setAdminPin(value.pin ?? null);
-      setIcsUrl(value.icsUrl ?? "");
       setPushUrl(value.pushUrl ?? "");
     }
   }, []);
 
+  // Qui est connecté ? Firebase répond, puis on charge le profil.
   useEffect(() => {
-    const keys = Object.keys(SHARED_DEFAULTS);
+    let turn = 0;
+    return getAuth().onAuthStateChanged(async (user) => {
+      const mine = ++turn;
+      setLoadError("");
+      if (!user) {
+        setIdentity(null);
+        setAuthChecked(true);
+        return;
+      }
+      try {
+        const profile = await loadProfile(user.uid);
+        if (mine !== turn) return;
+        if (!profile) {
+          setNotice("Ce compte n'a pas accès au planning. Demande au propriétaire de recréer ton profil.");
+          await getAuth().signOut();
+          return;
+        }
+        if (profile.role === "owner") await moveSecrets();
+        else members().doc(user.uid).update({ lastLogin: new Date().toISOString() }).catch(() => {});
+        if (mine !== turn) return;
+        setNotice("");
+        setShowOwnerLogin(false);
+        setIdentity(profile.role === "owner" ? { type: "admin", id: user.uid } : { type: "employee", id: user.uid, pseudo: profile.pseudo });
+        setAuthChecked(true);
+      } catch (e) {
+        if (mine === turn) { setAuthChecked(false); setLoadError(authMessage(e)); }
+      }
+    });
+  }, []);
+
+  // Rien n'est lu dans la base avant la connexion.
+  useEffect(() => {
+    if (!identity) return;
+    const isOwner = identity.type === "admin";
+    const keys = Object.keys(isOwner ? ALL_DEFAULTS : SHARED_DEFAULTS);
     const stops = keys.map((key) => watchShared(
       key,
       (value) => {
@@ -1993,9 +2132,34 @@ function App() {
         reportSyncError(`lecture de "${key}"`, e);
       }
     ));
+    // Profil supprimé par le propriétaire : déconnexion immédiate.
+    stops.push(members().doc(identity.id).onSnapshot((snap) => {
+      if (snap.exists || snap.metadata.fromCache) return;
+      setNotice("Ton profil a été supprimé.");
+      getAuth().signOut();
+    }, () => {}));
+    if (isOwner) {
+      stops.push(members().onSnapshot(
+        (snap) => setEmployees(snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((m) => m.role !== "owner")),
+        (e) => reportSyncError("lecture des profils", e)
+      ));
+    }
     const slow = setTimeout(() => setLoadError((m) => m || "La connexion est lente ou coupée."), 12000);
-    return () => { stops.forEach((stop) => stop()); clearTimeout(slow); };
-  }, [show]);
+    return () => {
+      stops.forEach((stop) => stop());
+      clearTimeout(slow);
+      // On ne laisse rien à l'écran ni en mémoire pour le profil suivant.
+      Object.keys(ALL_DEFAULTS).forEach((k) => show(k, cloneData(ALL_DEFAULTS[k])));
+      confirmed.current = {};
+      queues.current = {};
+      setEmployees([]);
+      setReady(false);
+      setLoadError("");
+      setTab("planning");
+      setOpenReservation(null); setEditReservation(null); setShowAddForm(false); setDayList(null);
+      setShowImport(false); setShowEmployeeManager(false); setShowNotifications(false);
+    };
+  }, [show, identity]);
 
   // Tous les changements passent ici : affichage immédiat, enregistrement, puis notification.
   const change = useCallback((key, fn) => {
@@ -2003,20 +2167,20 @@ function App() {
     const previous = queues.current[key] || Promise.resolve();
     const job = previous.then(async () => {
       try {
-        const { before, after } = await changeShared(key, SHARED_DEFAULTS[key], fn);
+        const { before, after } = await changeShared(key, ALL_DEFAULTS[key], fn);
         confirmed.current[key] = after;
         const ctx = pushContext.current;
         const message = ctx && ctx.url ? describeChange(key, before, after) : null;
         if (message) {
           const body = [message.body, `Par ${ctx.name}`].filter(Boolean).join("\n");
-          sendPush(ctx.url, ctx.who, { title: message.title, body }).catch((e) => reportSyncError("envoi de la notification", e));
+          ctx.proof().then((who) => sendPush(ctx.url, who, { title: message.title, body })).catch((e) => reportSyncError("envoi de la notification", e));
         }
         return true;
       } catch (e) {
         reportSyncError(`écriture de "${key}", changement non enregistré`, e);
         return false;
       } finally {
-        if (queues.current[key] === job) {
+        if (queues.current[key] === job && key in confirmed.current) {
           queues.current[key] = null;
           show(key, confirmed.current[key]);
         }
@@ -2034,15 +2198,13 @@ function App() {
     const done = !item.done;
     change(key, (list) => list.map((x) => (x.id === id ? { ...x, done } : x)));
   };
-  const setSetting = (name) => (value) => change("settings", (s) => ({ ...s, [name]: value }));
+  const setSetting = (name, key = "settings") => (value) => change(key, (s) => ({ ...s, [name]: value }));
 
   useEffect(() => {
-    const me = identity && identity.type === "employee" ? employees.find((e) => e.id === identity.id) : null;
-    const pin = identity && (identity.type === "admin" ? adminPin : me && me.pin);
-    pushContext.current = identity && pin
-      ? { url: pushUrl, name: identity.type === "admin" ? "le propriétaire" : identity.pseudo, who: { id: whoAmI(identity), pin }, pin }
+    pushContext.current = identity
+      ? { url: pushUrl, name: identity.type === "admin" ? "le propriétaire" : identity.pseudo, proof: () => pushProof(identity) }
       : null;
-  }, [identity, employees, adminPin, pushUrl]);
+  }, [identity, pushUrl]);
 
   // Le téléphone suit le profil connecté, et la pastille s'efface quand on ouvre l'appli.
   useEffect(() => {
@@ -2060,45 +2222,16 @@ function App() {
   const role = identity ? (identity.type === "admin" ? "admin" : "employee") : null;
   CURRENT_NAME = identity ? (identity.type === "employee" ? identity.pseudo : "Propriétaire") : "";
 
-  const autoLoginTried = useRef(false);
-  useEffect(() => {
-    if (!ready || identity || autoLoginTried.current) return;
-    autoLoginTried.current = true;
-    try {
-      const saved = JSON.parse(localStorage.getItem("charmes-remember-employee") || "null");
-      const target = saved && employees.find((e) => e.id === saved.id && e.pin === saved.pin);
-      if (target) setIdentity({ type: "employee", id: target.id, pseudo: target.pseudo });
-      else if (saved) localStorage.removeItem("charmes-remember-employee");
-    } catch (e) {}
-  }, [ready, identity, employees]);
+  const changeProfile = () => { getAuth().signOut(); };
 
-  const REMEMBER_KEY = "charmes-remember-employee";
-  const changeProfile = () => {
-    try { localStorage.removeItem(REMEMBER_KEY); } catch (e) {}
-    setIdentity(null);
+  const addMember = async (pseudo, code) => {
+    await createMember(pseudo, code);
+    const same = (e) => e.pseudo.trim().toLowerCase() === pseudo.toLowerCase();
+    if (legacyProfiles.some(same)) change("employees", (list) => list.filter((e) => !same(e)));
   };
-
-  const handleOwnerPinSuccess = (pin) => {
-    if (!adminPin) change("settings", (s) => (s.pin ? s : { ...s, pin }));
-    const next = { type: "admin" };
-    setIdentity(next);
-    setShowOwnerPin(false);
-  };
-
-  const handleEmployeeLogin = (pseudoInput, code, remember) => {
-    const target = employees.find((e) => e.pseudo.trim().toLowerCase() === pseudoInput.trim().toLowerCase());
-    if (!target || target.pin !== code) return "Prénom ou code incorrect.";
-    try {
-      if (remember) localStorage.setItem(REMEMBER_KEY, JSON.stringify({ id: target.id, pin: target.pin }));
-      else localStorage.removeItem(REMEMBER_KEY);
-    } catch (e) {}
-    const next = { type: "employee", id: target.id, pseudo: target.pseudo };
-    setIdentity(next);
-    const targetId = target.id;
-    const lastLogin = new Date().toISOString();
-    change("employees", (list) => list.map((x) => (x.id === targetId ? { ...x, lastLogin } : x)));
-    return null;
-  };
+  const removeMember = (id) => members().doc(id).delete()
+    .then(() => changeShared("push-subscriptions", [], (list) => list.filter((x) => x.who !== id)))
+    .catch((e) => reportSyncError("suppression du profil", e));
 
   const saveReservation = (r) => {
     const base = editReservation;
@@ -2152,7 +2285,7 @@ function App() {
     { id: "afaire", label: "À faire", icon: CheckCircle2 },
   ];
 
-  if (!ready) {
+  if (identity ? !ready : !authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{ background: COLORS.canvas }}>
         <div className="text-center px-6">
@@ -2172,17 +2305,10 @@ function App() {
     return (
       <>
         <ProfileChooser
-          onPickAdmin={() => setShowOwnerPin(true)}
-          onEmployeeLogin={handleEmployeeLogin}
+          onPickAdmin={() => setShowOwnerLogin(true)}
+          notice={notice}
         />
-        {showOwnerPin && (
-          <PinModal
-            expectedPin={adminPin}
-            allowSetup
-            onClose={() => setShowOwnerPin(false)}
-            onSuccess={handleOwnerPinSuccess}
-          />
-        )}
+        {showOwnerLogin && <OwnerLoginModal onClose={() => setShowOwnerLogin(false)} />}
       </>
     );
   }
@@ -2316,7 +2442,6 @@ function App() {
       {showNotifications && (
         <NotificationsModal
           identity={identity}
-          pin={role === "admin" ? adminPin : (employees.find((e) => e.id === identity.id) || {}).pin}
           pushUrl={pushUrl}
           onSaveUrl={setSetting("pushUrl")}
           onClose={() => setShowNotifications(false)}
@@ -2326,8 +2451,10 @@ function App() {
       {showEmployeeManager && role === "admin" && (
         <EmployeeManagerModal
           employees={employees}
-          onAdd={addTo("employees")}
-          onDelete={removeFrom("employees")}
+          legacy={legacyProfiles}
+          onAdd={addMember}
+          onDelete={removeMember}
+          onDropLegacy={removeFrom("employees")}
           onClose={() => setShowEmployeeManager(false)}
         />
       )}
@@ -2356,7 +2483,7 @@ function App() {
           onClose={() => setShowImport(false)}
           onImport={handleIcalImport}
           savedUrl={icsUrl}
-          onSaveUrl={setSetting("icsUrl")}
+          onSaveUrl={setSetting("icsUrl", "owner-settings")}
         />
       )}
 
