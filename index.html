@@ -212,7 +212,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-29-tarifs-fixes";
+const APP_VERSION = "2026-12-30-passages-prevus";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -262,6 +262,12 @@ const timeToMinutes = (t) => {
   return h * 60 + m;
 };
 let CURRENT_NAME = "";
+const OWNER_NAME = "Quentin";
+// Seul le propriétaire enregistrait ses absences sans prénom : les anciennes sont donc les siennes.
+const absentName = (u) => u.by || OWNER_NAME;
+// Passages prévus après un départ, un par collaborateur.
+const getVisits = (r) => (Array.isArray(r.visits) ? r.visits : []);
+const fmtVisit = (v) => `${fmtDateLong(v.date).toLowerCase()} à ${v.time}`;
 const getShifts = (r) => {
   if (Array.isArray(r.shifts)) return r.shifts;
   if (r.shiftStart || r.shiftEnd) {
@@ -593,6 +599,12 @@ function describeReservation(old, r) {
     }
   }
   for (const o of was) if (!now.some((s) => s.by === o.by)) parts.push(`créneau de ${o.by} supprimé`);
+  const planned = getVisits(old), visits = getVisits(r);
+  for (const v of visits) {
+    const o = planned.find((x) => x.by === v.by);
+    if (!o || o.date !== v.date || o.time !== v.time) parts.push(`passage prévu de ${v.by} : ${fmtVisit(v)}`);
+  }
+  for (const o of planned) if (!visits.some((v) => v.by === o.by)) parts.push(`passage prévu de ${o.by} annulé`);
   return parts;
 }
 
@@ -619,8 +631,8 @@ function describeChange(key, before, after) {
       if (parts.length) out.push({ title: `Réservation du ${fmtDay(old.get(r.id).checkin)}`, body: parts.join(", ") });
     }
   } else if (key === "unavailabilities") {
-    for (const u of added) out.push({ title: `Indisponibilité : ${fmtSpan(u.start, u.end)}`, body: [u.by, u.hours].filter(Boolean).join(", ") });
-    for (const u of removed) out.push({ title: `Indisponibilité supprimée : ${fmtSpan(u.start, u.end)}`, body: u.by || "" });
+    for (const u of added) out.push({ title: `Indisponibilité : ${fmtSpan(u.start, u.end)}`, body: [absentName(u), u.hours].filter(Boolean).join(", ") });
+    for (const u of removed) out.push({ title: `Indisponibilité supprimée : ${fmtSpan(u.start, u.end)}`, body: absentName(u) });
   } else if (key === "observations") {
     for (const o of added) out.push({ title: `Observation du ${fmtDay(o.date)}`, body: o.text });
   } else if (key === "shopping-list" || key === "todo-list") {
@@ -1071,6 +1083,69 @@ function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Mon cr�
   );
 }
 
+const VisitActions = React.createContext(null); // { save(id, {date, time}), remove(id) }
+
+// Passage prévu après le départ : le collaborateur l'annonce, tout le monde le voit.
+function VisitPlanner({ r, role }) {
+  const actions = React.useContext(VisitActions);
+  const visits = getVisits(r);
+  const mine = visits.find((v) => v.by === CURRENT_NAME);
+  const [editing, setEditing] = useState(false);
+  const [date, setDate] = useState("");
+  const [time, setTime] = useState("");
+  const [err, setErr] = useState("");
+  const canPlan = role === "employee" && actions;
+  if (!canPlan && visits.length === 0) return null;
+
+  const open = () => {
+    setDate(mine ? mine.date : r.checkout);
+    setTime(mine ? mine.time : r.guestDepartureTime || "11:00");
+    setErr("");
+    setEditing(true);
+  };
+  const save = () => {
+    if (!date || !time) { setErr("Indique le jour et l'heure."); return; }
+    if (date < r.checkout) { setErr(`Les voyageurs partent le ${fmtDay(r.checkout)} : choisis ce jour ou un jour suivant.`); return; }
+    actions.save(r.id, { date, time });
+    setEditing(false);
+  };
+
+  return (
+    <div className="rounded-xl p-3 space-y-2" style={{ background: COLORS.arrivalSoft }}>
+      <p className="text-xs font-semibold" style={{ color: COLORS.arrival }}>Passage prévu pour le ménage</p>
+      {visits.map((v) => (
+        <div key={v.by}>
+          <p className="text-sm font-semibold" style={{ color: COLORS.ink }}>{v.by} : {fmtVisit(v)}</p>
+          {v.date < r.checkout && <p className="text-xs" style={{ color: COLORS.departure }}>À revoir : le départ a été décalé après ce passage.</p>}
+        </div>
+      ))}
+      {canPlan && !editing && (
+        <div className="flex gap-2">
+          <button onClick={open} className="flex-1 rounded-xl py-2.5 text-sm font-semibold text-white" style={{ background: COLORS.arrival }}>
+            {mine ? "Modifier mon passage" : "Indiquer quand je passe"}
+          </button>
+          {mine && (
+            <button onClick={() => actions.remove(r.id)} aria-label="Annuler mon passage" className="px-3 rounded-xl" style={{ background: COLORS.departureSoft }}>
+              <Trash2 size={16} color={COLORS.departure} />
+            </button>
+          )}
+        </div>
+      )}
+      {canPlan && editing && (
+        <>
+          <DateField label="Je passe le" value={date} onChange={(v) => { setDate(v); setErr(""); }} />
+          <Select label="À" value={time} onChange={setTime} options={TIME_SLOTS} />
+          {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
+          <div className="flex gap-2">
+            <button onClick={() => setEditing(false)} className="flex-1 rounded-xl py-2.5 text-sm font-semibold" style={{ background: COLORS.surface, color: COLORS.ink }}>Annuler</button>
+            <button onClick={save} className="flex-1 rounded-xl py-2.5 text-sm font-semibold text-white" style={{ background: COLORS.arrival }}>Enregistrer</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, typeLabel, showShift = true }) {
   const ownerInfo = React.useContext(OwnerInfo);
   const stay = role === "admin" && ownerInfo ? ownerInfo.get(r.id) : null;
@@ -1175,6 +1250,8 @@ function ReservationCardBody({ r, role, onUpdateShift, onEdit, compact = false, 
           {stay && <PhoneLinks phone={stay.phone} />}
         </div>
       )}
+
+      {showShift && typeLabel !== "Arrivée" && <VisitPlanner r={r} role={role} />}
 
       {showShift && (
         <>
@@ -1415,6 +1492,9 @@ function PrestationsTab({ reservations, onOpen }) {
                 <>{e.r.guests} pers</>
               )}
             </p>
+            {e.type === "dep" && getVisits(e.r).map((v) => (
+              <p key={v.by} className="text-xs font-semibold mt-0.5" style={{ color: COLORS.arrival }}>{v.by} passe {fmtVisit(v)}</p>
+            ))}
           </div>
           <Pill tone={e.type === "arr" ? "arrival" : "departure"}>{fmtDateLong(e.date).split(" ")[0]}</Pill>
         </button>
@@ -1550,7 +1630,7 @@ function IndisponibiliteTab({ items, onAdd, onDelete, currentPseudo }) {
   const sorted = [...items].sort((a, b) => a.start.localeCompare(b.start));
 
   const submit = () => {
-    onAdd({ id: uid(), by: currentPseudo || "", ...form });
+    onAdd({ id: uid(), by: currentPseudo || OWNER_NAME, ...form });
     setForm({ start: todayISO(), end: todayISO(), reason: "", hours: "" });
     setOpen(false);
   };
@@ -1575,7 +1655,7 @@ function IndisponibiliteTab({ items, onAdd, onDelete, currentPseudo }) {
                 <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>
                   {fmtDateShort(it.start)}{it.start !== it.end ? ` → ${fmtDateShort(it.end)}` : ""}
                 </p>
-                {it.by && <Pill tone="amber">{it.by}</Pill>}
+                <Pill tone="amber">{absentName(it)}</Pill>
               </div>
               {it.hours && <p className="text-xs" style={{ color: COLORS.inkSoft }}>Heures : {it.hours}</p>}
               {it.reason && <p className="text-xs mt-0.5" style={{ color: COLORS.inkSoft }}>{it.reason}</p>}
@@ -2039,6 +2119,7 @@ function DayDetailModal({ iso, reservations, items, observations, role, currentP
               </div>
             </div>
             <div className="h-px" style={{ background: COLORS.line }} />
+            <VisitPlanner r={depItem.r} role={role} />
             <ShiftEditor r={depItem.r} role={role} onUpdateShift={onUpdateShift} title="Mon créneau de ménage (jour de roulement)" />
           </>
         )}
@@ -2813,6 +2894,16 @@ function App() {
   const deleteShift = (id, by) => {
     change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, shifts: getShifts(x).filter((s) => s.by !== by) } : x)));
   };
+  const visitActions = {
+    save: (id, { date, time }) => {
+      const entry = { by: CURRENT_NAME, date, time, at: new Date().toISOString() };
+      change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, visits: [...getVisits(x).filter((v) => v.by !== entry.by), entry] } : x)));
+    },
+    remove: (id) => {
+      const name = CURRENT_NAME;
+      change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, visits: getVisits(x).filter((v) => v.by !== name) } : x)));
+    },
+  };
   const updateShiftAndClose = (id, patch) => {
     applyShiftUpdate(id, patch);
     setOpenReservation(null);
@@ -2864,6 +2955,7 @@ function App() {
 
   return (
     <OwnerInfo.Provider value={role === "admin" ? links.byReservation : null}>
+    <VisitActions.Provider value={visitActions}>
     <div className="min-h-screen flex flex-col" style={{ background: COLORS.canvas, fontFamily: "Inter, sans-serif" }}>
       <header className="flex items-center justify-between px-4 pt-5 pb-3">
         <div>
@@ -3023,7 +3115,7 @@ function App() {
 
       {openReservation && (
         <ReservationDetail
-          r={openReservation}
+          r={reservations.find((x) => x.id === openReservation.id) || openReservation}
           role={role}
           onClose={() => setOpenReservation(null)}
           onEdit={(r) => { setEditReservation(r); setOpenReservation(null); }}
@@ -3066,6 +3158,7 @@ function App() {
         />
       )}
     </div>
+    </VisitActions.Provider>
     </OwnerInfo.Provider>
   );
 }
