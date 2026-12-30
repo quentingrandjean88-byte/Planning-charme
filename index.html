@@ -218,7 +218,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-30-stock";
+const APP_VERSION = "2026-12-30-pressing";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -632,6 +632,10 @@ function describeStock(before, after) {
   const linen = LINEN.filter(([k]) => before.linen[k] !== after.linen[k])
     .map(([k, label]) => `${label.toLowerCase()} : ${before.linen[k] ?? "non compté"} → ${after.linen[k] ?? "non compté"}`);
   if (linen.length) return { title: "Stock de linge modifié", body: linen.join(", ") };
+  const was = pressingOf(before), now = pressingOf(after);
+  if (LINEN.some(([k]) => was[k] !== now[k])) {
+    return hasLinen(now) ? { title: "Linge au pressing", body: linenText(now) } : { title: "Linge du pressing rentré", body: linenText(was) };
+  }
   const low = after.items.filter((i) => {
     const old = before.items.find((x) => x.id === i.id);
     return isLow(i) && old && !isLow(old);
@@ -1743,27 +1747,71 @@ const LINEN = [["bedsSingle", "Parures simples", "parure simple", "parures simpl
 const isLow = (i) => i.min !== null && i.min !== undefined && i.qty <= i.min;
 const linenBack = (r, washDays) => addDays(r.checkout, washDays);
 
-// Où est le linge un jour donné : chez les voyageurs, ou retiré et pas encore revenu.
-function linenOn(iso, key, reservations, washDays) {
-  let used = 0, wash = 0;
-  for (const r of reservations) {
-    const n = Number(r[key]) || 0;
-    if (!n || iso < r.checkin || iso >= linenBack(r, washDays)) continue;
-    if (iso < r.checkout) used += n; else wash += n;
+// Linge déposé au pressing. from / to : jours du premier et du dernier dépôt.
+const EMPTY_PRESSING = { bedsSingle: 0, bedsDouble: 0, towels: 0, from: null, to: null };
+const pressingOf = (stock) => ({ ...EMPTY_PRESSING, ...stock.pressing });
+const hasLinen = (q) => LINEN.some(([k]) => q[k] > 0);
+const linenText = (q) => LINEN.filter(([k]) => q[k] > 0).map(([k, , one, many]) => `${q[k]} ${q[k] > 1 ? many : one}`).join(", ");
+
+function setPressing(stock, patch) {
+  const old = pressingOf(stock), next = { ...old, ...patch }, today = todayISO();
+  if (!hasLinen(next)) return { ...stock, pressing: EMPTY_PRESSING };
+  if (!hasLinen(old)) next.from = today;
+  if (LINEN.some(([k]) => next[k] > old[k])) next.to = today;
+  return { ...stock, pressing: next };
+}
+// Tout le linge du pressing rentre : le pressing passe à zéro, et on garde la trace du
+// retour pour que ce linge ne soit plus compté comme sale jusqu'à la fin de la rotation.
+function returnPressing(stock) {
+  const back = pressingOf(stock);
+  if (!hasLinen(back)) return stock;
+  const recent = addDays(todayISO(), -45);
+  return { ...stock, pressing: EMPTY_PRESSING, returns: [...(stock.returns || []).filter((x) => x.to >= recent), back] };
+}
+
+// Linge encore immobilisé par chaque réservation, une fois déduits les retours du pressing.
+function linenHeld(key, reservations, stock) {
+  const held = new Map(reservations.map((r) => [r.id, Number(r[key]) || 0]));
+  const byDeparture = [...reservations].sort((a, b) => a.checkout.localeCompare(b.checkout));
+  for (const back of stock.returns || []) {
+    let credit = back[key] || 0;
+    for (const r of byDeparture) {
+      if (r.checkout > back.to || linenBack(r, stock.washDays) <= back.from) continue;
+      const n = Math.min(credit, held.get(r.id));
+      held.set(r.id, held.get(r.id) - n);
+      credit -= n;
+    }
   }
-  return { used, wash };
+  return held;
+}
+
+// Linge absent des placards un jour donné (aujourd'hui ou plus tard), pour les réservations indiquées.
+function linenOut(iso, key, list, held, stock) {
+  const press = pressingOf(stock);
+  let other = 0, sent = 0;
+  for (const r of list) {
+    if (iso < r.checkin || iso >= linenBack(r, stock.washDays)) continue;
+    if (press.to && r.checkout <= press.to) sent += held.get(r.id); else other += held.get(r.id);
+  }
+  // Pas rentré dans les temps : on ne le suppose de retour qu'après une nouvelle rotation.
+  const today = todayISO();
+  let expected = press.to ? addDays(press.to, stock.washDays) : today;
+  if (press.to && expected <= today) expected = addDays(today, Math.max(1, stock.washDays));
+  // Le linge au pressing vient de ces départs : on ne le retire pas deux fois.
+  return other + Math.max(sent, iso < expected ? press[key] : 0);
 }
 
 // Pour chaque arrivée à venir : ce qu'il faut, et ce qui sera là ce jour-là
 // une fois servies toutes les réservations arrivées avant.
-function linenForecast(reservations, linen, washDays) {
+function linenForecast(reservations, stock) {
   const sorted = [...reservations].sort((a, b) => a.checkin.localeCompare(b.checkin) || a.id.localeCompare(b.id));
+  const held = Object.fromEntries(LINEN.map(([k]) => [k, linenHeld(k, reservations, stock)]));
   const today = todayISO();
   return sorted.map((r, i) => ({ r, i })).filter(({ r }) => r.checkin >= today).map(({ r, i }) => {
-    const earlier = sorted.slice(0, i).filter((o) => linenBack(o, washDays) > r.checkin);
     const lines = LINEN.map(([key, , one, many]) => {
       const need = Number(r[key]) || 0;
-      const free = linen[key] === null ? null : linen[key] - earlier.reduce((t, o) => t + (Number(o[key]) || 0), 0);
+      const total = stock.linen[key];
+      const free = total === null ? null : total - linenOut(r.checkin, key, sorted.slice(0, i), held[key], stock);
       return { key, one, many, need, free, missing: free === null ? 0 : Math.max(0, need - Math.max(0, free)) };
     }).filter((l) => l.need > 0);
     return { r, lines, missing: lines.some((l) => l.missing > 0) };
@@ -1814,6 +1862,59 @@ function LinenModal({ stock, role, onSave, onClose }) {
   );
 }
 
+function PressingModal({ stock, onSave, onClose }) {
+  const press = pressingOf(stock);
+  const [form, setForm] = useState(() => Object.fromEntries(LINEN.map(([k]) => [k, press[k] ? String(press[k]) : ""])));
+  const submit = () => {
+    const patch = {};
+    LINEN.forEach(([k]) => { const n = wholeNumber(form[k]) || 0; if (n !== press[k]) patch[k] = n; });
+    if (Object.keys(patch).length) onSave(patch);
+    onClose();
+  };
+  return (
+    <Modal title="Linge au pressing" onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm" style={{ color: COLORS.inkSoft }}>Indique tout ce qui se trouve au pressing en ce moment.</p>
+        {LINEN.map(([k, label]) => (
+          <NumberField key={k} label={label} value={form[k]} onChange={(v) => setForm((f) => ({ ...f, [k]: v }))} />
+        ))}
+        <button onClick={submit} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>Enregistrer</button>
+      </div>
+    </Modal>
+  );
+}
+
+function PressingSection({ stock, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [sure, setSure] = useState(false);
+  const press = pressingOf(stock);
+  const full = hasLinen(press);
+  const late = full && press.to && addDays(press.to, stock.washDays) < todayISO();
+  return (
+    <section>
+      <div className="flex items-center justify-between mb-2">
+        <h2 className="text-lg font-semibold" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Linge au pressing</h2>
+        <button onClick={() => { setSure(false); setOpen(true); }} aria-label="Modifier le linge au pressing" className="shrink-0 flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white" style={{ background: COLORS.ink }}><Pencil size={13} /> Remplir</button>
+      </div>
+      <div className="rounded-xl px-3" style={{ background: COLORS.surface, border: `1px solid ${COLORS.line}` }}>
+        {LINEN.map(([k, label], i) => (
+          <div key={k} className="flex items-center justify-between py-2.5" style={i ? { borderTop: `1px solid ${COLORS.line}` } : undefined}>
+            <span className="text-sm font-semibold" style={{ color: COLORS.ink }}>{label}</span>
+            <span className="text-lg font-semibold" style={{ color: press[k] ? COLORS.amber : COLORS.inkSoft }}>{press[k]}</span>
+          </div>
+        ))}
+      </div>
+      {full && <p className="text-xs mt-2" style={{ color: late ? COLORS.departure : COLORS.inkSoft }}>Dernier dépôt le {fmtDay(press.to)}.{late ? " Toujours compté au pressing : touche le bouton s'il est rentré." : ""}</p>}
+      {full && (
+        <button onClick={() => { if (sure) onChange(returnPressing); setSure(!sure); }} className="w-full mt-2 rounded-xl py-3 font-semibold text-white" style={{ background: sure ? COLORS.amber : COLORS.arrival }}>
+          {sure ? "Confirmer : tout est rentré ?" : "Retour du linge dans le stock"}
+        </button>
+      )}
+      {open && <PressingModal stock={stock} onSave={(patch) => onChange((s) => setPressing(s, patch))} onClose={() => setOpen(false)} />}
+    </section>
+  );
+}
+
 function StockItemModal({ item, role, onSave, onDelete, onClose }) {
   const [name, setName] = useState(item ? item.name : "");
   const [qty, setQty] = useState(item ? String(item.qty) : "");
@@ -1853,7 +1954,7 @@ function StockTab({ stock, error, reservations, role, onChange }) {
   const [all, setAll] = useState(false);
   const { linen, washDays, items } = stock;
   const today = todayISO();
-  const forecast = useMemo(() => linenForecast(reservations, linen, washDays), [reservations, linen, washDays]);
+  const forecast = useMemo(() => linenForecast(reservations, stock), [reservations, stock]);
   const counted = LINEN.some(([k]) => linen[k] !== null);
   const useful = forecast.filter((f) => f.lines.length > 0);
   const short = useful.filter((f) => f.missing);
@@ -1891,14 +1992,16 @@ function StockTab({ stock, error, reservations, role, onChange }) {
         {!counted && <p className="text-sm mb-2 rounded-xl p-3" style={{ background: COLORS.amberSoft, color: COLORS.ink }}>Touche « Modifier » et indique combien de parures et de lots de serviettes possède la maison. Le reste se calcule tout seul.</p>}
         <div className="space-y-2">
           {LINEN.map(([k, label]) => {
-            const { used, wash } = linenOn(today, k, reservations, washDays);
+            const used = reservations.reduce((t, r) => t + (r.checkin <= today && today < r.checkout ? Number(r[k]) || 0 : 0), 0);
+            const away = linenOut(today, k, reservations, linenHeld(k, reservations, stock), stock) - used;
+            const press = pressingOf(stock)[k];
             const total = linen[k];
-            const free = total === null ? null : total - used - wash;
+            const free = total === null ? null : total - used - away;
             return (
               <div key={k} className="rounded-xl p-3 flex items-center justify-between gap-3" style={card}>
                 <div>
                   <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{label}</p>
-                  <p className="text-xs" style={{ color: COLORS.inkSoft }}>{total === null ? "Total à compter" : `${total} au total`} · {used} en place · {wash} au lavage</p>
+                  <p className="text-xs" style={{ color: COLORS.inkSoft }}>{total === null ? "Total à compter" : `${total} au total`} · {used} en place · {press} au pressing{away > press ? ` · ${away - press} à laver` : ""}</p>
                 </div>
                 <p className="text-2xl font-semibold shrink-0" style={{ color: free !== null && free < 0 ? COLORS.departure : COLORS.ink }}>{free === null ? "–" : Math.max(0, free)}</p>
               </div>
@@ -1906,9 +2009,11 @@ function StockTab({ stock, error, reservations, role, onChange }) {
           })}
         </div>
         <p className="text-xs mt-2" style={{ color: COLORS.inkSoft }}>
-          {washDays === 0 ? "Le linge est compté comme disponible dès le jour du départ." : `Le linge retiré au départ est compté comme disponible ${washDays} jour${washDays > 1 ? "s" : ""} plus tard.`}
+          {washDays === 0 ? "Le linge est compté comme disponible dès le jour du départ." : `Le linge retiré au départ est compté comme disponible ${washDays} jour${washDays > 1 ? "s" : ""} plus tard, ou dès que tu valides son retour du pressing.`}
         </p>
       </section>
+
+      <PressingSection stock={stock} onChange={onChange} />
 
       <section>
         <h2 className="text-lg font-semibold mb-2" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Prochaines arrivées</h2>
