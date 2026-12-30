@@ -90,6 +90,12 @@ const ShoppingCart = makeIcon([
   el("circle", { key: 2, cx: 19, cy: 21, r: 1 }),
   el("path", { key: 3, d: "M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12" }),
 ]);
+const Package = makeIcon([
+  el("path", { key: 1, d: "M21 8v8a2 2 0 0 1-1 1.73l-7 4a2 2 0 0 1-2 0l-7-4A2 2 0 0 1 3 16V8a2 2 0 0 1 1-1.73l7-4a2 2 0 0 1 2 0l7 4A2 2 0 0 1 21 8z" }),
+  el("polyline", { key: 2, points: "3.3 7 12 12 20.7 7" }),
+  el("line", { key: 3, x1: 12, y1: 22, x2: 12, y2: 12 }),
+]);
+const Minus = makeIcon([el("line", { key: 1, x1: 5, y1: 12, x2: 19, y2: 12 })]);
 const ChevronLeft = makeIcon([el("polyline", { points: "15 18 9 12 15 6" })]);
 const ChevronRight = makeIcon([el("polyline", { points: "9 18 15 12 9 6" })]);
 const X = makeIcon([el("line", { key: 1, x1: 18, y1: 6, x2: 6, y2: 18 }), el("line", { key: 2, x1: 6, y1: 6, x2: 18, y2: 18 })]);
@@ -212,7 +218,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-30-absences-privees";
+const APP_VERSION = "2026-12-30-stock";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -399,7 +405,11 @@ const SHARED_DEFAULTS = {
   "settings": { quota: 20, pushUrl: "" },
   "observations": [],
   "todo-list": [],
+  // linen : ce que la maison possède (null = pas encore compté). washDays : jours avant que le linge revienne.
+  "stock": { linen: { bedsSingle: null, bedsDouble: null, towels: null }, washDays: 7, items: [] },
 };
+// Le reste de l'appli s'ouvre même si ces données-là sont refusées par les règles Firebase.
+const OPTIONAL_KEYS = ["stock"];
 // Réservé au propriétaire : les règles Firebase en refusent la lecture aux collaborateurs.
 const OWNER_DEFAULTS = {
   "owner-settings": { icsUrl: "" },
@@ -617,8 +627,21 @@ function describeReservation(old, r) {
   return parts;
 }
 
+// Stock : on ne signale que le linge recompté et les articles qui passent sous leur seuil.
+function describeStock(before, after) {
+  const linen = LINEN.filter(([k]) => before.linen[k] !== after.linen[k])
+    .map(([k, label]) => `${label.toLowerCase()} : ${before.linen[k] ?? "non compté"} → ${after.linen[k] ?? "non compté"}`);
+  if (linen.length) return { title: "Stock de linge modifié", body: linen.join(", ") };
+  const low = after.items.filter((i) => {
+    const old = before.items.find((x) => x.id === i.id);
+    return isLow(i) && old && !isLow(old);
+  });
+  return low.length ? { title: "Stock bas", body: low.map((i) => `${i.name} : il en reste ${i.qty}`).join(", ") } : null;
+}
+
 // Compare avant / après et rédige le bandeau. null = rien à signaler.
 function describeChange(key, before, after) {
+  if (key === "stock") return describeStock(before, after);
   if (!Array.isArray(before) || !Array.isArray(after)) return null;
   const old = new Map(before.map((x) => [x.id, x]));
   const now = new Map(after.map((x) => [x.id, x]));
@@ -1714,6 +1737,234 @@ function IndisponibiliteTab({ items, onAdd, onDelete, currentPseudo }) {
 }
 
 /* ============================================================
+   STOCK TAB
+   ============================================================ */
+const LINEN = [["bedsSingle", "Parures simples", "parure simple", "parures simples"], ["bedsDouble", "Parures doubles", "parure double", "parures doubles"], ["towels", "Lots de serviettes", "lot de serviettes", "lots de serviettes"]];
+const isLow = (i) => i.min !== null && i.min !== undefined && i.qty <= i.min;
+const linenBack = (r, washDays) => addDays(r.checkout, washDays);
+
+// Où est le linge un jour donné : chez les voyageurs, ou retiré et pas encore revenu.
+function linenOn(iso, key, reservations, washDays) {
+  let used = 0, wash = 0;
+  for (const r of reservations) {
+    const n = Number(r[key]) || 0;
+    if (!n || iso < r.checkin || iso >= linenBack(r, washDays)) continue;
+    if (iso < r.checkout) used += n; else wash += n;
+  }
+  return { used, wash };
+}
+
+// Pour chaque arrivée à venir : ce qu'il faut, et ce qui sera là ce jour-là
+// une fois servies toutes les réservations arrivées avant.
+function linenForecast(reservations, linen, washDays) {
+  const sorted = [...reservations].sort((a, b) => a.checkin.localeCompare(b.checkin) || a.id.localeCompare(b.id));
+  const today = todayISO();
+  return sorted.map((r, i) => ({ r, i })).filter(({ r }) => r.checkin >= today).map(({ r, i }) => {
+    const earlier = sorted.slice(0, i).filter((o) => linenBack(o, washDays) > r.checkin);
+    const lines = LINEN.map(([key, , one, many]) => {
+      const need = Number(r[key]) || 0;
+      const free = linen[key] === null ? null : linen[key] - earlier.reduce((t, o) => t + (Number(o[key]) || 0), 0);
+      return { key, one, many, need, free, missing: free === null ? 0 : Math.max(0, need - Math.max(0, free)) };
+    }).filter((l) => l.need > 0);
+    return { r, lines, missing: lines.some((l) => l.missing > 0) };
+  });
+}
+
+const wholeNumber = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) && n >= 0 ? n : null; };
+
+function NumberField({ label, value, onChange, placeholder = "0" }) {
+  const step = (d) => onChange(String(Math.max(0, (wholeNumber(value) || 0) + d)));
+  return (
+    <div>
+      <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>{label}</span>
+      <div className="flex items-center gap-2">
+        <button type="button" aria-label={`Moins : ${label}`} onClick={() => step(-1)} className="w-11 h-11 shrink-0 rounded-xl flex items-center justify-center" style={{ background: COLORS.canvas }}><Minus size={16} color={COLORS.ink} /></button>
+        <input aria-label={label} value={value} onChange={(e) => onChange(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder={placeholder}
+          className="flex-1 min-w-0 rounded-xl border px-3 py-2.5 text-[16px] text-center font-semibold bg-white" style={{ borderColor: COLORS.line, color: COLORS.ink }} />
+        <button type="button" aria-label={`Plus : ${label}`} onClick={() => step(1)} className="w-11 h-11 shrink-0 rounded-xl flex items-center justify-center" style={{ background: COLORS.canvas }}><Plus size={16} color={COLORS.ink} /></button>
+      </div>
+    </div>
+  );
+}
+
+function LinenModal({ stock, role, onSave, onClose }) {
+  const text = (n) => (n === null ? "" : String(n));
+  const [form, setForm] = useState(() => Object.fromEntries(LINEN.map(([k]) => [k, text(stock.linen[k])])));
+  const [days, setDays] = useState(stock.washDays);
+  const submit = () => {
+    // Seuls les champs touchés partent, pour ne pas écraser le comptage d'un autre téléphone.
+    const linen = {};
+    LINEN.forEach(([k]) => { const n = wholeNumber(form[k]); if (n !== stock.linen[k]) linen[k] = n; });
+    onSave(linen, days !== stock.washDays ? days : null);
+    onClose();
+  };
+  return (
+    <Modal title="Linge de la maison" onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm" style={{ color: COLORS.inkSoft }}>Compte tout le linge que possède la maison, y compris celui qui est utilisé ou au lavage.</p>
+        {LINEN.map(([k, label]) => (
+          <NumberField key={k} label={label} value={form[k]} onChange={(v) => setForm((f) => ({ ...f, [k]: v }))} placeholder="À compter" />
+        ))}
+        {role === "admin" && (
+          <Select label="Le linge revient après le départ au bout de" value={days} onChange={(v) => setDays(Number(v))} options={range(0, 21)} suffix=" jours" />
+        )}
+        <button onClick={submit} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>Enregistrer</button>
+      </div>
+    </Modal>
+  );
+}
+
+function StockItemModal({ item, role, onSave, onDelete, onClose }) {
+  const [name, setName] = useState(item ? item.name : "");
+  const [qty, setQty] = useState(item ? String(item.qty) : "");
+  const [min, setMin] = useState(item && item.min !== null && item.min !== undefined ? String(item.min) : "");
+  const [err, setErr] = useState("");
+  const [sure, setSure] = useState(false);
+  const submit = () => {
+    if (!name.trim()) { setErr("Donne un nom à l'article."); return; }
+    onSave({ name: name.trim(), qty: wholeNumber(qty) || 0, min: wholeNumber(min) });
+    onClose();
+  };
+  return (
+    <Modal title={item ? "Modifier l'article" : "Nouvel article"} onClose={onClose}>
+      <div className="space-y-4">
+        <label className="block">
+          <span className="block text-xs font-semibold mb-1" style={{ color: COLORS.inkSoft }}>Article</span>
+          <input value={name} onChange={(e) => { setName(e.target.value); setErr(""); }} placeholder="Ex : rouleaux de papier toilette"
+            className="w-full rounded-xl border px-3 py-2.5 text-[16px] bg-white" style={{ borderColor: COLORS.line }} />
+        </label>
+        <NumberField label="Quantité en stock" value={qty} onChange={setQty} />
+        <NumberField label="M'alerter quand il en reste (optionnel)" value={min} onChange={setMin} placeholder="Pas d'alerte" />
+        {err && <p className="text-sm" style={{ color: COLORS.departure }}>{err}</p>}
+        <button onClick={submit} className="w-full rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}>Enregistrer</button>
+        {item && role === "admin" && (
+          <button onClick={() => { if (sure) { onDelete(); onClose(); } else setSure(true); }} className="w-full rounded-xl py-3 font-semibold" style={{ background: COLORS.departureSoft, color: COLORS.departure }}>
+            {sure ? "Confirmer la suppression ?" : "Supprimer l'article"}
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function StockTab({ stock, error, reservations, role, onChange }) {
+  const [linenOpen, setLinenOpen] = useState(false);
+  const [editing, setEditing] = useState(null); // null | "new" | article
+  const [all, setAll] = useState(false);
+  const { linen, washDays, items } = stock;
+  const today = todayISO();
+  const forecast = useMemo(() => linenForecast(reservations, linen, washDays), [reservations, linen, washDays]);
+  const counted = LINEN.some(([k]) => linen[k] !== null);
+  const useful = forecast.filter((f) => f.lines.length > 0);
+  const short = useful.filter((f) => f.missing);
+  const shownRows = all ? useful : useful.slice(0, 5);
+  const card = { background: COLORS.surface, border: `1px solid ${COLORS.line}` };
+
+  if (error) {
+    return (
+      <div className="px-4 pt-4">
+        <div className="rounded-xl p-4" style={{ background: COLORS.departureSoft, color: COLORS.departure }}>
+          <p className="font-semibold text-sm">Le stock n'est pas accessible.</p>
+          <p className="text-sm mt-1">{/permission/i.test(error) ? "Les règles de sécurité Firebase n'autorisent pas encore cette donnée (« stock »)." : error}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const saveLinen = (patch, days) => onChange((s) => ({ ...s, linen: { ...s.linen, ...patch }, washDays: days === null ? s.washDays : days }));
+  const editItem = (id, fn) => onChange((s) => ({ ...s, items: s.items.map((i) => (i.id === id ? fn(i) : i)) }));
+
+  return (
+    <div className="px-4 pb-6 pt-4 space-y-5">
+      {short.map(({ r, lines }) => (
+        <div key={r.id} className="rounded-xl p-3" style={{ background: COLORS.departureSoft, color: COLORS.departure }}>
+          <p className="font-semibold text-sm">Pas assez de linge pour l'arrivée du {fmtDay(r.checkin)}</p>
+          <p className="text-sm">Il manque {lines.filter((l) => l.missing > 0).map((l) => `${l.missing} ${l.missing > 1 ? l.many : l.one}`).join(", ")}.</p>
+        </div>
+      ))}
+
+      <section>
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-lg font-semibold" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Linge disponible aujourd'hui</h2>
+          <button onClick={() => setLinenOpen(true)} className="shrink-0 flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white" style={{ background: COLORS.ink }}><Pencil size={13} /> Modifier</button>
+        </div>
+        {!counted && <p className="text-sm mb-2 rounded-xl p-3" style={{ background: COLORS.amberSoft, color: COLORS.ink }}>Touche « Modifier » et indique combien de parures et de lots de serviettes possède la maison. Le reste se calcule tout seul.</p>}
+        <div className="space-y-2">
+          {LINEN.map(([k, label]) => {
+            const { used, wash } = linenOn(today, k, reservations, washDays);
+            const total = linen[k];
+            const free = total === null ? null : total - used - wash;
+            return (
+              <div key={k} className="rounded-xl p-3 flex items-center justify-between gap-3" style={card}>
+                <div>
+                  <p className="font-semibold text-sm" style={{ color: COLORS.ink }}>{label}</p>
+                  <p className="text-xs" style={{ color: COLORS.inkSoft }}>{total === null ? "Total à compter" : `${total} au total`} · {used} en place · {wash} au lavage</p>
+                </div>
+                <p className="text-2xl font-semibold shrink-0" style={{ color: free !== null && free < 0 ? COLORS.departure : COLORS.ink }}>{free === null ? "–" : Math.max(0, free)}</p>
+              </div>
+            );
+          })}
+        </div>
+        <p className="text-xs mt-2" style={{ color: COLORS.inkSoft }}>
+          {washDays === 0 ? "Le linge est compté comme disponible dès le jour du départ." : `Le linge retiré au départ est compté comme disponible ${washDays} jour${washDays > 1 ? "s" : ""} plus tard.`}
+        </p>
+      </section>
+
+      <section>
+        <h2 className="text-lg font-semibold mb-2" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Prochaines arrivées</h2>
+        {useful.length === 0 && <p className="text-sm" style={{ color: COLORS.inkSoft }}>Aucune arrivée à venir avec des lits ou des serviettes à fournir.</p>}
+        <div className="space-y-2">
+          {shownRows.map(({ r, lines }) => (
+            <div key={r.id} className="rounded-xl p-3" style={card}>
+              <p className="font-semibold text-sm mb-1" style={{ color: COLORS.ink }}>{fmtDateLong(r.checkin)}</p>
+              {lines.map((l) => (
+                <p key={l.key} className="text-sm" style={{ color: l.missing ? COLORS.departure : COLORS.inkSoft, fontWeight: l.missing ? 600 : 400 }}>
+                  {l.need} {l.need > 1 ? l.many : l.one}
+                  {l.free !== null && (l.missing ? ` : ${Math.max(0, l.free)} dispo, il en manque ${l.missing}` : ` : ${l.free} dispo, il en restera ${l.free - l.need}`)}
+                </p>
+              ))}
+            </div>
+          ))}
+        </div>
+        {useful.length > 5 && <button onClick={() => setAll((v) => !v)} className="w-full py-3 text-sm font-semibold" style={{ color: COLORS.inkSoft }}>{all ? "Voir moins" : `Voir les ${useful.length} arrivées`}</button>}
+      </section>
+
+      <section>
+        <h2 className="text-lg font-semibold mb-2" style={{ fontFamily: "Fraunces, serif", color: COLORS.ink }}>Autres articles</h2>
+        <div className="space-y-2">
+          {items.map((i) => (
+            <div key={i.id} className="rounded-xl p-3 flex items-center gap-2" style={{ ...card, ...(isLow(i) ? { background: COLORS.departureSoft } : {}) }}>
+              <button onClick={() => setEditing(i)} className="flex-1 min-w-0 text-left">
+                <p className="font-semibold text-sm break-words" style={{ color: COLORS.ink }}>{i.name}</p>
+                <p className="text-xs" style={{ color: isLow(i) ? COLORS.departure : COLORS.inkSoft }}>{isLow(i) ? "Stock bas" : "Toucher pour modifier"}</p>
+              </button>
+              <button aria-label={`Retirer 1 : ${i.name}`} onClick={() => editItem(i.id, (x) => ({ ...x, qty: Math.max(0, x.qty - 1) }))} className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center" style={{ background: COLORS.canvas }}><Minus size={16} color={COLORS.ink} /></button>
+              <span className="w-8 shrink-0 text-center font-semibold" style={{ color: COLORS.ink }}>{i.qty}</span>
+              <button aria-label={`Ajouter 1 : ${i.name}`} onClick={() => editItem(i.id, (x) => ({ ...x, qty: x.qty + 1 }))} className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center" style={{ background: COLORS.canvas }}><Plus size={16} color={COLORS.ink} /></button>
+            </div>
+          ))}
+        </div>
+        <button onClick={() => setEditing("new")} className="w-full mt-2 flex items-center justify-center gap-2 rounded-xl py-3 font-semibold text-white" style={{ background: COLORS.ink }}><Plus size={18} /> Ajouter un article</button>
+      </section>
+
+      {linenOpen && <LinenModal stock={stock} role={role} onSave={saveLinen} onClose={() => setLinenOpen(false)} />}
+      {editing && (
+        <StockItemModal
+          item={editing === "new" ? null : editing}
+          role={role}
+          onSave={(patch) => {
+            if (editing === "new") { const item = { id: uid(), ...patch }; onChange((s) => ({ ...s, items: [...s.items, item] })); }
+            else editItem(editing.id, (x) => ({ ...x, ...Object.fromEntries(Object.entries(patch).filter(([k, v]) => v !== (editing[k] ?? null))) }));
+          }}
+          onDelete={() => onChange((s) => ({ ...s, items: s.items.filter((x) => x.id !== editing.id) }))}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
    DIVERS TAB (liste de courses)
    ============================================================ */
 function DiversTab({ canDelete = false, items, onAdd, onToggle, onDelete, placeholder = "Ajouter un article…", emptyText = "Liste vide. Ajoute ce qu'il manque !", doneLabel = "Achetés" }) {
@@ -2641,6 +2892,8 @@ function App() {
   const [unavail, setUnavail] = useState([]);
   const [shopping, setShopping] = useState([]);
   const [todos, setTodos] = useState([]);
+  const [stock, setStock] = useState(SHARED_DEFAULTS["stock"]);
+  const [stockError, setStockError] = useState("");
   const [observations, setObservations] = useState([]);
   const [quota, setQuota] = useState(20);
   const [icsUrl, setIcsUrl] = useState("");
@@ -2696,6 +2949,7 @@ function App() {
     else if (key === "unavailabilities") setUnavail(value);
     else if (key === "shopping-list") setShopping(value);
     else if (key === "todo-list") setTodos(value);
+    else if (key === "stock") setStock(value);
     else if (key === "observations") setObservations(value);
     else if (key === "employees") setLegacyProfiles(value);
     else if (key === "revenues") setRevenues(value);
@@ -2748,9 +3002,11 @@ function App() {
       (value) => {
         confirmed.current[key] = value;
         if (!queues.current[key]) show(key, value); // sinon, un changement local est en cours d'envoi
-        if (keys.every((k) => k in confirmed.current)) setReady(true);
+        if (key === "stock") setStockError("");
+        if (keys.every((k) => k in confirmed.current || OPTIONAL_KEYS.includes(k))) setReady(true);
       },
       (e) => {
+        if (key === "stock") { setStockError((e && e.message) || String(e)); return; }
         setLoadError((e && e.message) || String(e));
         reportSyncError(`lecture de "${key}"`, e);
       }
@@ -2940,6 +3196,7 @@ function App() {
     { id: "prestations", label: "Prestations", icon: ListChecks },
     { id: "heures", label: "Heures", icon: Clock },
     { id: "indispo", label: "Indispo", icon: CalendarOff },
+    { id: "stock", label: "Stock", icon: Package },
     { id: "divers", label: "Divers", icon: ShoppingCart },
     { id: "afaire", label: "À faire", icon: CheckCircle2 },
     ...(role === "admin" ? [{ id: "revenus", label: "Revenus", icon: Euro }] : []),
@@ -3081,6 +3338,16 @@ function App() {
           />
         )}
 
+        {tab === "stock" && (
+          <StockTab
+            stock={stock}
+            error={stockError}
+            reservations={reservations}
+            role={role}
+            onChange={(fn) => change("stock", fn, role === "employee" ? ["admin"] : [])}
+          />
+        )}
+
         {tab === "divers" && (
           <DiversTab
             canDelete={role === "admin"}
@@ -3107,7 +3374,7 @@ function App() {
               style={{ color: active ? COLORS.amber : COLORS.inkSoft }}
             >
               <Icon size={20} />
-              <span className="font-semibold" style={{ fontSize: tabs.length > 6 ? 9 : 10 }}>{t.label}</span>
+              <span className="font-semibold" style={{ fontSize: tabs.length > 7 ? 8 : tabs.length > 6 ? 9 : 10 }}>{t.label}</span>
             </button>
           );
         })}
