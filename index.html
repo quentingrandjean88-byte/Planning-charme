@@ -212,7 +212,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-30-passages-prevus";
+const APP_VERSION = "2026-12-30-absences-privees";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -265,8 +265,11 @@ let CURRENT_NAME = "";
 const OWNER_NAME = "Quentin";
 // Seul le propriétaire enregistrait ses absences sans prénom : les anciennes sont donc les siennes.
 const absentName = (u) => u.by || OWNER_NAME;
+const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 // Passages prévus après un départ, un par collaborateur.
 const getVisits = (r) => (Array.isArray(r.visits) ? r.visits : []);
+// Un collaborateur ne voit que son propre passage ; le propriétaire les voit tous.
+const visibleVisits = (r, role) => getVisits(r).filter((v) => role === "admin" || v.by === CURRENT_NAME);
 const fmtVisit = (v) => `${fmtDateLong(v.date).toLowerCase()} à ${v.time}`;
 const getShifts = (r) => {
   if (Array.isArray(r.shifts)) return r.shifts;
@@ -571,6 +574,12 @@ async function sendPush(url, who, message, onlyEndpoint) {
     changeShared("push-subscriptions", [], (list) => list.filter((s) => !out.expired.includes(s.endpoint))).catch(() => {});
   }
   return out;
+}
+
+// Envoi réservé à certains profils ("admin" ou identifiant d'un collaborateur).
+async function sendPushTo(only, url, who, message) {
+  const list = readSnap(await getDb().collection("app-data").doc("push-subscriptions").get(), []);
+  await Promise.all(list.filter((s) => only.includes(s.who)).map((s) => sendPush(url, who, message, s.endpoint)));
 }
 
 const fmtDay = (iso) => {
@@ -1085,10 +1094,10 @@ function ShiftEditor({ r, role, onUpdateShift, compact = false, title = "Mon cr�
 
 const VisitActions = React.createContext(null); // { save(id, {date, time}), remove(id) }
 
-// Passage prévu après le départ : le collaborateur l'annonce, tout le monde le voit.
+// Passage prévu après le départ : le collaborateur l'annonce, seul le propriétaire le voit.
 function VisitPlanner({ r, role }) {
   const actions = React.useContext(VisitActions);
-  const visits = getVisits(r);
+  const visits = visibleVisits(r, role);
   const mine = visits.find((v) => v.by === CURRENT_NAME);
   const [editing, setEditing] = useState(false);
   const [date, setDate] = useState("");
@@ -1440,7 +1449,7 @@ function PlanningTab({ reservations, observationDates, role, onDayClick, onAddCl
 /* ============================================================
    PRESTATIONS TAB
    ============================================================ */
-function PrestationsTab({ reservations, onOpen }) {
+function PrestationsTab({ reservations, role, onOpen }) {
   const events = useMemo(() => {
     const list = [];
     for (const r of reservations) {
@@ -1492,8 +1501,8 @@ function PrestationsTab({ reservations, onOpen }) {
                 <>{e.r.guests} pers</>
               )}
             </p>
-            {e.type === "dep" && getVisits(e.r).map((v) => (
-              <p key={v.by} className="text-xs font-semibold mt-0.5" style={{ color: COLORS.arrival }}>{v.by} passe {fmtVisit(v)}</p>
+            {e.type === "dep" && visibleVisits(e.r, role).map((v) => (
+              <p key={v.by} className="text-xs font-semibold mt-0.5" style={{ color: COLORS.arrival }}>{role === "admin" ? `${v.by} passe` : "Tu passes"} {fmtVisit(v)}</p>
             ))}
           </div>
           <Pill tone={e.type === "arr" ? "arrival" : "departure"}>{fmtDateLong(e.date).split(" ")[0]}</Pill>
@@ -2776,7 +2785,8 @@ function App() {
   }, [show, identity]);
 
   // Tous les changements passent ici : affichage immédiat, enregistrement, puis notification.
-  const change = useCallback((key, fn) => {
+  // "only" limite la notification à certains profils ; sans lui, tout le monde la reçoit.
+  const change = useCallback((key, fn, only) => {
     show(key, fn(cloneData(shown.current[key])));
     const previous = queues.current[key] || Promise.resolve();
     const job = previous.then(async () => {
@@ -2787,7 +2797,10 @@ function App() {
         const message = ctx && ctx.url ? describeChange(key, before, after) : null;
         if (message) {
           const body = [message.body, `Par ${ctx.name}`].filter(Boolean).join("\n");
-          ctx.proof().then((who) => sendPush(ctx.url, who, { title: message.title, body })).catch((e) => reportSyncError("envoi de la notification", e));
+          ctx.proof().then((who) => {
+            const full = { title: message.title, body };
+            return only ? sendPushTo(only, ctx.url, who, full) : sendPush(ctx.url, who, full);
+          }).catch((e) => reportSyncError("envoi de la notification", e));
         }
         return true;
       } catch (e) {
@@ -2889,19 +2902,26 @@ function App() {
       if (x.id !== id) return x;
       const list = getShifts(x);
       return { ...x, shifts: list.some((s) => s.by === name) ? list.map((s) => (s.by === name ? entry : s)) : [...list, entry] };
-    }));
+    }), role === "employee" ? ["admin"] : undefined);
   };
   const deleteShift = (id, by) => {
-    change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, shifts: getShifts(x).filter((s) => s.by !== by) } : x)));
+    change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, shifts: getShifts(x).filter((s) => s.by !== by) } : x)), employees.filter((e) => e.pseudo === by).map((e) => e.id));
+  };
+  // La suppression est annoncée aux seules personnes qui voyaient cette absence.
+  const removeAbsence = (id) => {
+    const item = shown.current["unavailabilities"].find((u) => u.id === id);
+    const isOwners = !item || sameName(absentName(item), OWNER_NAME);
+    const only = isOwners ? undefined : role === "admin" ? employees.filter((e) => sameName(e.pseudo, item.by)).map((e) => e.id) : ["admin"];
+    change("unavailabilities", (list) => list.filter((u) => u.id !== id), only);
   };
   const visitActions = {
     save: (id, { date, time }) => {
       const entry = { by: CURRENT_NAME, date, time, at: new Date().toISOString() };
-      change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, visits: [...getVisits(x).filter((v) => v.by !== entry.by), entry] } : x)));
+      change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, visits: [...getVisits(x).filter((v) => v.by !== entry.by), entry] } : x)), ["admin"]);
     },
     remove: (id) => {
       const name = CURRENT_NAME;
-      change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, visits: getVisits(x).filter((v) => v.by !== name) } : x)));
+      change("reservations", (all) => all.map((x) => (x.id === id ? { ...x, visits: getVisits(x).filter((v) => v.by !== name) } : x)), ["admin"]);
     },
   };
   const updateShiftAndClose = (id, patch) => {
@@ -3026,14 +3046,14 @@ function App() {
             }}
           />
         )}
-        {tab === "prestations" && <PrestationsTab reservations={reservations} onOpen={setOpenReservation} />}
+        {tab === "prestations" && <PrestationsTab reservations={reservations} role={role} onOpen={setOpenReservation} />}
         {tab === "heures" && <HeuresTab reservations={reservations} quota={quota} role={role} onSetQuota={setSetting("quota")} onDeleteShift={deleteShift} currentPseudo={identity.type === "employee" ? identity.pseudo : ""} />}
         {tab === "indispo" && (
           <IndisponibiliteTab
-            items={unavail}
+            items={role === "admin" ? unavail : unavail.filter((u) => sameName(absentName(u), OWNER_NAME) || sameName(absentName(u), identity.pseudo))}
             currentPseudo={identity.type === "employee" ? identity.pseudo : ""}
-            onAdd={addTo("unavailabilities")}
-            onDelete={removeFrom("unavailabilities")}
+            onAdd={(item) => change("unavailabilities", (list) => [...list, item], role === "admin" ? undefined : ["admin"])}
+            onDelete={removeAbsence}
           />
         )}
         {tab === "afaire" && (
