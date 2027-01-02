@@ -218,7 +218,7 @@ const BED_SINGLE_OPTIONS = range(0, 12);
 const BED_DOUBLE_OPTIONS = range(0, 6);
 const TOWEL_OPTIONS = range(0, 12);
 
-const APP_VERSION = "2026-12-30-pressing";
+const APP_VERSION = "2027-01-02-rappel-passage-3";
 
 const COLORS = {
   canvas: "#ECEAE2",
@@ -590,6 +590,51 @@ async function sendPush(url, who, message, onlyEndpoint) {
 async function sendPushTo(only, url, who, message) {
   const list = readSnap(await getDb().collection("app-data").doc("push-subscriptions").get(), []);
   await Promise.all(list.filter((s) => only.includes(s.who)).map((s) => sendPush(url, who, message, s.endpoint)));
+}
+
+// Rappel aux collaborateurs : départ dans 7 jours ou moins et personne ne s'est positionné.
+// Dès que l'un d'eux a annoncé son passage, les autres ne sont plus relancés.
+// Vérifié par le premier téléphone qui ouvre l'appli ; un seul rappel par personne et par départ.
+const VISIT_REMINDER_DAYS = 7;
+const needsVisitReminder = (r, who, today) =>
+  r.checkout >= today && r.checkout <= addDays(today, VISIT_REMINDER_DAYS)
+  && !getVisits(r).some((v) => v.date >= r.checkout)
+  && !(r.visitReminders || []).includes(`${who}|${r.checkout}`);
+
+async function remindVisits(url, getProof) {
+  const subs = readSnap(await getDb().collection("app-data").doc("push-subscriptions").get(), []);
+  const people = new Set(subs.map((s) => s.who).filter((who) => who && who !== "admin"));
+  for (const who of people) {
+    // On note le rappel avant de l'envoyer : deux téléphones ouverts ensemble ne l'envoient pas deux fois.
+    let due = [];
+    await changeShared("reservations", [], (list) => {
+      const today = todayISO();
+      due = list.filter((r) => needsVisitReminder(r, who, today)).map((r) => ({ id: r.id, checkout: r.checkout }));
+      return list.map((r) => (due.some((d) => d.id === r.id) ? { ...r, visitReminders: [...(r.visitReminders || []), `${who}|${r.checkout}`] } : r));
+    });
+    if (!due.length) continue;
+    const days = due.map((d) => d.checkout).sort().map(fmtDay);
+    const message = {
+      title: "Date de passage à inscrire",
+      body: days.length === 1
+        ? `Départ des locataires le ${days[0]}. Merci d'indiquer votre passage dans l'application.`
+        : `Départs des locataires : ${days.join(", ")}. Merci d'indiquer vos passages dans l'application.`,
+    };
+    let sent = 0, failure = null;
+    try {
+      const proof = await getProof();
+      for (const s of subs.filter((x) => x.who === who)) {
+        try { sent += Number((await sendPush(url, proof, message, s.endpoint)).sent) || 0; } catch (e) { failure = e; }
+      }
+    } catch (e) { failure = e; }
+    if (sent) continue;
+    // Rien n'est parti : on efface la note pour réessayer plus tard.
+    await changeShared("reservations", [], (list) => list.map((r) => {
+      const d = due.find((x) => x.id === r.id);
+      return d ? { ...r, visitReminders: (r.visitReminders || []).filter((k) => k !== `${who}|${d.checkout}`) } : r;
+    }));
+    if (failure) throw failure;
+  }
 }
 
 const fmtDay = (iso) => {
@@ -3193,6 +3238,23 @@ function App() {
       ? { url: pushUrl, name: identity.type === "admin" ? "le propriétaire" : identity.pseudo, proof: () => pushProof(identity) }
       : null;
   }, [identity, pushUrl]);
+
+  // Rappel des passages à inscrire : à l'ouverture, au retour dans l'appli, puis toutes les heures.
+  const reminding = useRef(false);
+  useEffect(() => {
+    if (!identity || !ready || !pushUrl) return;
+    const check = async () => {
+      if (reminding.current || document.visibilityState !== "visible") return;
+      reminding.current = true;
+      try { await remindVisits(pushUrl, () => pushProof(identity)); }
+      catch (e) { console.error("Rappel des passages :", e); }
+      finally { reminding.current = false; }
+    };
+    const first = setTimeout(check, 3000);
+    const timer = setInterval(check, 60 * 60 * 1000);
+    document.addEventListener("visibilitychange", check);
+    return () => { clearTimeout(first); clearInterval(timer); document.removeEventListener("visibilitychange", check); };
+  }, [identity, ready, pushUrl]);
 
   // Le téléphone suit le profil connecté, et la pastille s'efface quand on ouvre l'appli.
   useEffect(() => {
